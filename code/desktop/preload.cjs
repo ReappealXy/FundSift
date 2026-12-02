@@ -44,6 +44,24 @@ contextBridge.exposeInMainWorld('fundsiftDesktop', Object.freeze({
   getReview: (caseId, flowId) => ipcRenderer.invoke('fundsift:get-review', caseId, flowId),
   saveReview: (caseId, payload) => ipcRenderer.invoke('fundsift:save-review', caseId, payload),
   listReviewHistory: (caseId, sourceFileId) => ipcRenderer.invoke('fundsift:list-review-history', caseId, sourceFileId),
+  listAnalysisProviders: () => ipcRenderer.invoke('fundsift:analysis-list-providers'),
+  saveAnalysisProvider: config => ipcRenderer.invoke('fundsift:analysis-save-provider', config),
+  deleteAnalysisProvider: id => ipcRenderer.invoke('fundsift:analysis-delete-provider', id),
+  testAnalysisProvider: config => ipcRenderer.invoke('fundsift:analysis-test-provider', config),
+  discoverAnalysisModels: config => ipcRenderer.invoke('fundsift:analysis-discover-models', config),
+  sendAnalysis: input => ipcRenderer.invoke('fundsift:analysis-send', input),
+  stopAnalysis: requestId => ipcRenderer.invoke('fundsift:analysis-stop', requestId),
+  copyAnalysisText: text => ipcRenderer.invoke('fundsift:analysis-copy-text', text),
+  onAnalysisDelta: callback => {
+    if (typeof callback !== 'function') throw new TypeError('对话监听需要一个函数。');
+    const listener = (_event, value) => {
+      if (!value || typeof value.requestId !== 'string' || typeof value.text !== 'string' ||
+          !['text', 'reasoning'].includes(value.kind)) return;
+      callback({ requestId: value.requestId, kind: value.kind, text: value.text });
+    };
+    ipcRenderer.on('fundsift:analysis-delta', listener);
+    return () => ipcRenderer.removeListener('fundsift:analysis-delta', listener);
+  },
   onOperationStatus: callback => {
     if (typeof callback !== 'function') throw new TypeError('状态监听需要一个函数。');
     const phases = new Set(['queued', 'running', 'choosing-location', 'confirming-location', 'checking', 'backing-up', 'verifying-backup', 'upgrading', 'saving-settings',

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, session, safeStorage, clipboard } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -8,6 +8,7 @@ const { WorkerClient } = require('./worker-client.cjs');
 const { chooseWorkspace } = require('./workspace-choice.cjs');
 const { createOperationStatus, sanitizeReceipt } = require('./operation-status.cjs');
 const { BATCH_FORMATS, scanBatchImport, createBatchPreview, selectBatchFiles, verifyBatchFile } = require('./batch-import.cjs');
+const { createAnalysisService } = require('./analysis-service.cjs');
 
 const pagePath = path.resolve(__dirname, '../prototype/index.html');
 const pageURL = pathToFileURL(pagePath).href;
@@ -19,6 +20,7 @@ let smokeImportIndex = 0;
 let operation = Promise.resolve();
 let operationSequence = 0, activeStatus = null;
 let pendingBatchImport = null, batchFileProgress = null;
+const analysisRequests = new Map();
 
 if (process.env.FUNDSIFT_SMOKE_CONFIG) {
   // Only the local CLI smoke runner supplies this file; it uses an isolated temporary profile.
@@ -112,12 +114,19 @@ async function getState() {
   return { ...state, needsWorkspace: false, currentCaseId, stagingCleanup };
 }
 
+function fromApp(event) {
+  return window && event.sender === window.webContents &&
+    event.senderFrame && event.senderFrame === window.webContents.mainFrame &&
+    event.senderFrame.url.split('#')[0] === pageURL;
+}
+
+const invalidSender = { ok: false, error: { code: 'INVALID_SENDER', message: '请求来源无效。' } };
+const closing = { ok: false, error: { code: 'WORKER_CLOSING', message: '正在保存并关闭软件，请等待当前操作完成。' } };
+
 function register(name, handler) {
   ipcMain.handle('fundsift:' + name, async (event, ...args) => {
-    if (quitting) return { ok: false, error: { code: 'WORKER_CLOSING', message: '正在保存并关闭软件，请等待当前操作完成。' } };
-    if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url.split('#')[0] !== pageURL) {
-      return { ok: false, error: { code: 'INVALID_SENDER', message: '请求来源无效。' } };
-    }
+    if (quitting) return closing;
+    if (!fromApp(event)) return invalidSender;
     const status = createOperationStatus({ operationId: ++operationSequence, operation: name,
       publish: value => {
         if (!event.sender.isDestroyed()) event.sender.send('fundsift:operation-status', value);
@@ -140,8 +149,67 @@ function register(name, handler) {
   });
 }
 
+function abortAnalysisRequests() {
+  for (const controller of analysisRequests.values()) controller.abort();
+}
+
+function registerAnalysis(service) {
+  // Model streams and cancellation run independently of the workspace queue.
+  function handle(name, handler) {
+    ipcMain.handle('fundsift:analysis-' + name, async (event, ...args) => {
+      if (quitting) return closing;
+      if (!fromApp(event)) return invalidSender;
+      try {
+        return { ok: true, data: await handler(event, ...args) };
+      } catch (error) {
+        return { ok: false, error: { code: 'ANALYSIS_ERROR', message: error instanceof Error ? error.message : '模型操作失败，请重试。' } };
+      }
+    });
+  }
+
+  handle('list-providers', () => service.list());
+  handle('save-provider', (_event, config) => service.save(config));
+  handle('delete-provider', (_event, id) => service.remove(id));
+  handle('test-provider', (_event, config) => service.test(config));
+  handle('discover-models', (_event, config) => service.discover(config));
+  handle('send', async (event, input) => {
+    const requestId = input?.requestId;
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(requestId) || analysisRequests.has(requestId)) {
+      throw new Error('对话请求无效，请重新发送。');
+    }
+    if (analysisRequests.size >= 4) throw new Error('正在生成的对话过多，请等待或停止其中一条。');
+    const controller = new AbortController();
+    analysisRequests.set(requestId, controller);
+    const { signal } = controller;
+    const frame = event.senderFrame;
+    try {
+      await service.send(input, { signal, onDelta: ({ kind, text }) => {
+        if (signal.aborted || frame.isDestroyed()) return;
+        frame.send('fundsift:analysis-delta', { requestId, kind, text });
+      } });
+      return { status: signal.aborted ? 'stopped' : 'done' };
+    } catch (error) {
+      if (signal.aborted) return { status: 'stopped' };
+      throw error;
+    } finally {
+      analysisRequests.delete(requestId);
+    }
+  });
+  handle('stop', (_event, requestId) => {
+    const controller = analysisRequests.get(requestId);
+    controller?.abort();
+    return { stopped: Boolean(controller) };
+  });
+  handle('copy-text', (_event, text) => {
+    if (typeof text !== 'string' || text.length > 1024 * 1024) throw new Error('复制内容无效或过长。');
+    clipboard.writeText(text);
+    return { copied: true };
+  });
+}
+
 async function start() {
   settingsPath = path.join(app.getPath('userData'), 'workspace.json');
+  registerAnalysis(createAnalysisService({ directory: app.getPath('userData'), safeStorage }));
   worker = new WorkerClient(schemaPath, { onProgress: ({ phase, progress }) =>
     activeStatus?.update(phase, batchFileProgress ? { ...progress, ...batchFileProgress } : progress) });
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -410,6 +478,11 @@ async function start() {
   });
   window.removeMenu();
   if (smokeConfig) window.webContents.on('console-message', event => { console.error('Renderer:', event.message); });
+  window.webContents.on('render-process-gone', abortAnalysisRequests);
+  window.webContents.once('destroyed', abortAnalysisRequests);
+  window.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) abortAnalysisRequests();
+  });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => { if (url.split('#')[0] !== pageURL) event.preventDefault(); });
   window.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -444,6 +517,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   if (quitting) return;
   quitting = true;
+  abortAnalysisRequests();
   operation.then(() => worker.close()).catch(() => {}).finally(() => { quitReady = true; app.quit(); });
 });
 app.on('will-quit', () => { tray?.destroy(); });

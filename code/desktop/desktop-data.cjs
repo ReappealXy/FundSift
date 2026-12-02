@@ -226,17 +226,31 @@ class DesktopData {
   }
   async readFlowSource(caseId, input) {
     const context = this.context(caseId);
-    if (!keys(input, ['flowId','dataVersion']) || !version(input.dataVersion)) fail('FS_QUERY_INPUT', '回源需要当前列表版本。');
+    if (!keys(input, ['flowId','dataVersion','reference'])) fail('FS_QUERY_INPUT', '回源参数无效。');
+    const { reference } = input;
+    if (reference !== undefined) {
+      if (input.dataVersion !== undefined || !keys(reference, ['sourceSha256','sourceLoc']) ||
+          typeof reference.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(reference.sourceSha256) ||
+          typeof reference.sourceLoc !== 'string' || !reference.sourceLoc || reference.sourceLoc.length > 2048) {
+        fail('FS_QUERY_INPUT', '回源引用无效。');
+      }
+    } else if (!version(input.dataVersion)) fail('FS_QUERY_INPUT', '回源需要当前列表版本。');
     let flowId;
     try { flowId = assertInt64(input.flowId); } catch (_) { fail('FS_QUERY_INPUT', '流水编号无效。'); }
     if (flowId < 1n) fail('FS_QUERY_INPUT', '流水编号无效。');
+    let dataVersion = input.dataVersion;
     const readCurrent = () => withCaseReadSnapshot(context.db, () => {
       const state = context.db.prepare('SELECT case_uuid,data_version FROM case_data_state WHERE id=1').safeIntegers().get();
       if (state?.case_uuid !== caseId) fail('FS_CASE_IDENTITY', '案件身份与数据库不符。');
-      if (state.data_version.toString() !== input.dataVersion) fail('FS_QUERY_STALE', '数据已更新，请刷新列表后查看原文。');
-      const row = context.db.prepare(`SELECT f.*,s.file_name AS source_file_name,b.parser_version
+      const currentVersion = state.data_version.toString();
+      if (dataVersion !== undefined && currentVersion !== dataVersion) fail('FS_QUERY_STALE', '数据已更新，请重新查看原文。');
+      const row = context.db.prepare(`SELECT f.*,s.file_name AS source_file_name,s.file_sha256 AS source_sha256,b.parser_version
         ${effectiveFlowFrom(context.db)} AND f.id=?`).safeIntegers().get(flowId);
+      if (reference && (!row || row.source_sha256 !== reference.sourceSha256 || row.source_loc !== reference.sourceLoc)) {
+        fail('FS_IMPORT_SOURCE', '此引用的流水已移除或被重导替换，请从当前流水明细重新选择。');
+      }
       if (!row) fail('FS_IMPORT_SOURCE', '此流水不属于当前已发布批次，请刷新列表。');
+      dataVersion = currentVersion;
       const baseline = context.db.prepare(`SELECT before_amount AS amount,before_direction AS direction,before_status AS status
         FROM review_event WHERE fund_flow_id=? AND action='resolve' ORDER BY id LIMIT 1`).safeIntegers().get(flowId);
       return { ...wire(row), initialRule: baseline ? wire(baseline) : null, pendingReasons: context.db.prepare(`SELECT reason_code,detail FROM pending_reason
@@ -251,7 +265,7 @@ class DesktopData {
     const entries = source.fieldEntries ?? Object.entries(source.fields ?? {}).map(([header, value], index) => ({
       column: index + 1, header, value
     }));
-    return { ...source, caseId, dataVersion: input.dataVersion, standard,
+    return { ...source, caseId, dataVersion, standard,
       fieldEntries: entries.map(entry => ({ ...entry, repair: repairText(entry.value) })) };
   }
 }

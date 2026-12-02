@@ -24,6 +24,195 @@ async function snapshotFolder(folder) {
   return snapshot;
 }
 
+async function runAnalysisChecks({ window, config, getState, js, wait, verify }) {
+  const fixture = config.analysis;
+  const select = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const click = selector => js(`${select(selector)}.click()`);
+  const value = (selector, text) => js(`${select(selector)}.value = ${JSON.stringify(text)}`);
+  const action = (command, entry) => `[data-analysis="${command}"]${entry ? `[data-entry="${entry}"]` : ''}`;
+  const nav = '[data-action=nav][data-route=analysis]';
+  const question = '#analysis-question';
+  const model = '#analysis-model-trigger';
+  const popover = '#analysis-popover';
+  const dialog = '#analysis-provider-form';
+  const reply = '.analysis-turn:last-child .analysis-reply';
+  const process = '.analysis-turn:last-child .analysis-process-summary';
+  const replyHas = content => `${select(reply)}?.textContent.includes(${JSON.stringify(content)})`;
+  const modelStatus = '#analysis-editor-message';
+  const clickEditor = () => js(`${select(question)}.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); ${select(question)}.focus()`);
+
+  await click(nav);
+  await wait(select(question));
+  verify(await js(`${select(question)}.getAttribute('contenteditable') === 'plaintext-only'`), 'analysis opens a plain-text editing surface');
+  const cases = await getState();
+  const current = cases.cases.find(item => item.id === cases.currentCaseId);
+  assert.ok(current, 'analysis test begins in a selected case');
+
+  if (config.phase === 'reopen') {
+    await wait(replyHas(fixture.retried));
+    await click('.analysis-session:nth-child(1)');
+    await wait(select(action('flow-source', '1')));
+    await click(action('flow-source', '1'));
+    await wait(`${select('#modal-title')}?.textContent === '原始记录 · 只读'`);
+    verify(await js(`${select('.raw-evidence')}?.textContent.includes('00000000000000000001')`), 'saved citation reopens the correct original after restart');
+    await click('#modal-root .modal-head [data-action=close-modal]');
+    await click('.analysis-session:nth-child(2)');
+    await click('#analysis-settings-tab');
+    await wait(`${select('.analysis-provider.ready, .analysis-provider-state.ready')} && ${select('.analysis-settings')}.textContent.includes(${JSON.stringify(fixture.name)})`);
+    const providers = await js('window.fundsiftDesktop.listAnalysisProviders()');
+    const saved = providers.data?.find(item => item.name === fixture.name);
+    verify(saved?.keySet && saved.models.includes(fixture.model) && saved.models.includes(fixture.manualModel), 'saved model settings and key state survive app restart');
+    verify(!JSON.stringify(providers).includes(fixture.apiKey), 'model provider API never returns the saved key');
+    await click('#analysis-chat-tab');
+    await wait(replyHas(fixture.retried));
+    const other = cases.cases.find(item => item.id !== current.id);
+    for (const item of [other, current]) {
+      await click('[data-action=nav][data-route=home]');
+      await click('[data-action=switch-case]');
+      await click(`[data-action=choose-case][data-id="${item.id}"]`);
+      await wait(`!${select('#modal-root .modal')} && ${select('#sidebar .case-label')}?.textContent === ${JSON.stringify(item.number)} && !${select(nav)}?.disabled`);
+      await click(nav);
+      await wait(`${select('.analysis-case')}?.textContent === ${JSON.stringify(item.name)}`);
+      verify(await js(item === other ? `!${select('.analysis-turn')}` : replyHas(fixture.retried)),
+        item === other ? 'another case cannot see the saved chat' : 'returning to the same case restores saved replies');
+    }
+    return;
+  }
+
+  await click(model);
+  await wait(select(action('menu', 'models')));
+  await click(action('menu', 'models'));
+  await wait(`${select(popover)}?.textContent.includes('DeepSeek')`);
+  await clickEditor();
+  verify(await js(`!${select(popover)}`), 'model menu closes on click in the message editor');
+  await click(model);
+  await wait(select(action('menu', 'efforts')));
+  await click(action('menu', 'efforts'));
+  await wait(select(action('select-effort')));
+  await clickEditor();
+  verify(await js(`!${select(popover)}`), 'DeepSeek reasoning menu closes on click in the message editor');
+  await click(action('menu', 'add'));
+  await wait(`${select(popover)}?.textContent.includes('新建会话')`);
+  await clickEditor();
+  verify(await js(`!${select(popover)}`), 'plus menu closes on click in the message editor');
+  await click('#analysis-case-trigger');
+  verify(await js(`(() => {
+    const panel = ${select(popover)};
+    return panel?.textContent.includes(${JSON.stringify(current.name)}) && panel.textContent.includes(${JSON.stringify(current.number)}) && !panel.querySelector('button, a, input, select');
+  })()`), 'case menu displays the selected case as read-only information');
+  await clickEditor();
+  verify(await js(`!${select(popover)}`), 'case popover closes on click in the message editor');
+  await click('[data-action=view-analysis-case]');
+  verify(await js(`(() => {
+    const panel = ${select('#modal-root .modal')};
+    return panel?.textContent.includes(${JSON.stringify(current.name)}) && panel.textContent.includes(${JSON.stringify(current.number)}) && !panel.querySelector('[data-action=choose-case]');
+  })()`), 'analysis sidebar case control also opens read-only case information');
+  await click('#modal-root .modal-head [data-action=close-modal]');
+
+  await click('#analysis-settings-tab');
+  await wait(select(`${action('provider-add')}:not(:disabled)`));
+  await click(action('provider-add'));
+  await click(`${dialog} [name="kind"][value="custom"]`);
+  await value('#provider-name', fixture.name);
+  await value('#provider-url', fixture.url);
+  await value('#provider-key', fixture.apiKey);
+  await click(action('provider-test'));
+  await wait(`${select(modelStatus)}?.textContent.includes('连接成功')`);
+  await click(action('provider-discover'));
+  await wait(select(`.analysis-discovery input[value="${fixture.model}"]`));
+  await click(`.analysis-discovery input[value="${fixture.model}"]`);
+  await click(action('model-choose'));
+  await value('#provider-model-id', fixture.manualModel);
+  await click(action('model-add'));
+  verify(await js(`document.querySelectorAll('#analysis-model-list .analysis-model-setting').length === 2`), 'model setup supports discovery and manual model IDs');
+  await click(`${dialog} button[type=submit]`);
+  await wait(`!document.querySelector('.analysis-provider-dialog[open]') && ${select('.analysis-settings')}.textContent.includes(${JSON.stringify(fixture.name)})`);
+  await click('#analysis-chat-tab');
+  await click(model);
+  await click(action('menu', 'models'));
+  await js(`[...document.querySelectorAll(${JSON.stringify(action('select-model'))})].find(option => option.dataset.entry.endsWith(${JSON.stringify('/' + fixture.model)})).click()`);
+
+  const send = async text => {
+    await js(`(() => {
+      const editor = ${select(question)};
+      editor.textContent = ${JSON.stringify(text)};
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    })()`);
+    await click('#analysis-send');
+  };
+  await send(fixture.question);
+  await wait(select(`${reply} h2`));
+  verify(await js(`Boolean(${select(action('stop'))})`), 'Markdown reply renders while model response remains open');
+  await click(process);
+  await wait(select('.analysis-reasoning:not([hidden]) summary'));
+  await click('.analysis-reasoning summary');
+  await wait(`${select('.analysis-reasoning-body strong')}?.textContent === '核对步骤'`);
+  const concurrent = await Promise.race([
+    js('window.fundsiftDesktop.getState()'),
+    new Promise(resolve => setTimeout(resolve, 2000)),
+  ]);
+  verify(concurrent?.ok, 'a live model stream leaves case operations responsive');
+  assert.equal((await fetch(fixture.finishUrl, { method: 'POST' })).status, 204, 'mock releases final reply');
+  await wait(`${select(process)}?.textContent.includes('已完成，用时')`);
+  verify(await js(`(() => {
+    const answer = ${select('.analysis-answer')};
+    const tools = [...answer.querySelectorAll('.analysis-message-tools button')];
+    return answer.querySelector('.analysis-reply strong')?.textContent === '可核对' &&
+      !answer.querySelector('.smoke-raw-html') && answer.textContent.includes('原样显示') &&
+      tools.length === 1 && tools[0].textContent.trim() === '复制' && !answer.textContent.includes(${JSON.stringify(fixture.model)});
+  })()`), 'reply and reasoning support Markdown, escape raw HTML, and expose only copy on completed answers');
+  await fs.writeFile(config.screenshot.replace('.png', '-analysis.png'), (await window.webContents.capturePage()).toPNG());
+
+  await send(fixture.stopQuestion);
+  await wait(replyHas(fixture.partial));
+  await click(action('stop'));
+  await wait(`${select(process)}?.textContent.includes('已停止')`);
+  verify(await js(replyHas(fixture.partial)), 'stopping preserves partial streamed reply');
+  await send(fixture.retryQuestion);
+  await wait(`${select(process)}?.textContent.includes('生成失败')`);
+  await click(action('retry'));
+  await wait(replyHas(fixture.retried));
+  await wait(`${select(process)}?.textContent.includes('已完成')`);
+  verify(await js('document.querySelectorAll(".analysis-turn").length === 3'), 'retry replaces the failed attempt without duplicating the question');
+
+  await click('[data-action=nav][data-route=review]');
+  const startAnalysis = '[data-action=desktop-start-analysis]';
+  await wait(select('[data-analysis-flow]:not(:disabled)'));
+  await click('[data-analysis-flow]:not(:disabled)');
+  await click(startAnalysis);
+  await wait(select('.analysis-composer .analysis-flow-preview'));
+  verify(await js(`${select('#analysis-send')}.disabled`), 'review rows open a local analysis draft before sending');
+  await click(action('flow-remove', '1'));
+  await wait(`!${select('.analysis-composer .analysis-flow-preview')}`);
+  await click('[data-action=nav][data-route=flows]');
+  await wait(`[...document.querySelectorAll('.desktop-ledger tbody tr')].filter(row => row.querySelector('.ledger-channel')?.textContent === '建设银行' && row.querySelector('[data-analysis-flow]:not(:disabled)')).length === 2`);
+  await js(`[...document.querySelectorAll('.desktop-ledger tbody tr')].filter(row => row.querySelector('.ledger-channel')?.textContent === '建设银行').forEach(row => row.querySelector('[data-analysis-flow]').click())`);
+  verify(await js(`${select('#analysis-selection-count')}.textContent === '已选 2 笔'`), 'ledger checkboxes select multiple records');
+  await click(startAnalysis);
+  await wait(select(action('flow-remove', '2')));
+  verify(await js(`(() => {
+    const preview = ${select('.analysis-composer .analysis-flow-preview')};
+    return preview.open && preview.textContent.includes('0001') && preview.textContent.includes('0002') &&
+      !preview.textContent.includes('00000000000000000001') && !preview.textContent.includes('合成主体');
+  })()`), 'preview shows only approved field values and masked accounts before sending');
+  await click(action('flow-remove', '2'));
+  await send(fixture.flowQuestion);
+  await wait(`${select(process)}?.textContent.includes('已完成')`);
+  verify(await js(`(() => {
+    const answer = ${select(reply)};
+    return answer.querySelectorAll('[data-analysis="flow-source"]').length === 1 &&
+      answer.textContent.includes('[流水 2]') && answer.querySelector('code')?.textContent === '[流水 1]';
+  })()`), 'only sent record references become links in Markdown prose');
+  await click(action('flow-source', '1'));
+  await wait(`${select('#modal-title')}?.textContent === '原始记录 · 只读'`);
+  verify(await js(`${select('.raw-evidence')}?.textContent.includes('00000000000000000001')`), 'citation opens verified original without leaving chat');
+  await click('#modal-root .modal-head [data-action=close-modal]');
+  await send(fixture.flowFollowup);
+  await wait(`${select(reply + ' ' + action('flow-source', '1'))} && ${select(process)}?.textContent.includes('已完成')`);
+  await fs.writeFile(config.screenshot.replace('.png', '-flow-analysis.png'), (await window.webContents.capturePage()).toPNG());
+  await click('.analysis-session:nth-child(2)');
+}
+
 async function run({ app, window, worker, config, getState, saveSettings, setWorkspace }) {
   const checks = [];
   function verify(value, name) { assert.ok(value, name); checks.push(name); }
@@ -86,6 +275,13 @@ async function run({ app, window, worker, config, getState, saveSettings, setWor
     verify(await js('document.querySelector(".setup-input-note").textContent.includes("不会导入文件夹里的流水") && document.querySelector(".setup-status").textContent.includes("具体格式导入")'), 'first-use guidance separates saving cases from importing flows');
     verify(await js('(()=>{const text=document.querySelector(".setup-details").textContent;return ["原来保存全部案件的文件夹","cases","备份","升级","不要强行关闭"].every(part=>text.includes(part));})()'), 'first-use guidance explains whole-folder selection and upgrade precautions');
     verify((await getState()).needsWorkspace, 'viewing first-use guidance does not select or create a workspace');
+    if (config.analysis) {
+      await js('document.querySelector("[data-action=nav][data-route=analysis]").click()');
+      await wait('document.querySelector("#analysis-question")');
+      await js('document.querySelector("#analysis-case-trigger").click()');
+      verify(await js('document.querySelector("#analysis-popover")?.textContent.includes("当前未打开案件")'), 'analysis is accessible before selecting a workspace');
+      verify((await getState()).needsWorkspace, 'starting analysis does not create a workspace');
+    }
     await worker.request('openWorkspace', config.workspace);
     await saveSettings(config.workspace, null);
     setWorkspace(config.workspace);
@@ -378,6 +574,7 @@ async function run({ app, window, worker, config, getState, saveSettings, setWor
     verify((await worker.request('queryFlows', second.id)).total === '1', 'permanent deletion preserves the active material');
     await worker.request('openCase', first.id);
   }
+  if (config.analysis) await runAnalysisChecks({ window, config, getState, js, wait, verify });
   // Navigate back to the real workbench before capturing the shipped interface.
   await js('document.querySelector("[data-action=nav][data-route=home]")?.click()');
   const expectedName = config.phase === 'upgrade' ? '旧版合成验收案' : 'M0 合成验收案';

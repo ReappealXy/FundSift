@@ -16,14 +16,15 @@ const formats = new Map([
     headers: wechat.HEADERS,
     fields: {
       owner: '用户侧账号名称', account: '用户ID', counterparty: '对手侧账户名称',
-      counterpartyAccount: '对手方ID', note1: '备注1', note2: '备注2', tradeId: '交易单号'
+      counterpartyAccount: '对手方ID', ownCard: '用户银行卡号', peerCard: '对手方银行卡号',
+      note1: '备注1', note2: '备注2', tradeId: '交易单号'
     }
   }],
   [ccb.FORMAT_KEY, {
     headers: ccb.HEADERS,
     fields: {
       owner: '客户名称', account: '账号', counterparty: '对方户名', counterpartyAccount: '对方账号',
-      note1: '摘要', note2: '扩充备注', tradeId: '交易流水号'
+      ownCard: '交易卡号', note1: '摘要', note2: '扩充备注', tradeId: '交易流水号'
     }
   }]
 ]);

@@ -55,6 +55,15 @@ test('桌面接口只接当前案、内部固定规则、逐文件确认人民�
 test('回源绑定版本与当前批次，跨案查询和旧批次隐藏，重复导入保留失败回执', async t => {
   const f = await fixture(t); await f.data.importFile(f.c.id,f.input);
   const first = f.data.queryFlows(f.c.id), row = first.rows[0];
+  const reference = { sourceSha256: row.source_sha256, sourceLoc: row.source_loc };
+  const source = await f.data.readFlowSource(f.c.id, { flowId: row.id, reference });
+  assert.equal(source.sourceLoc, row.source_loc);
+  await assert.rejects(() => f.data.readFlowSource(f.c.id, {
+    flowId: first.rows[1].id, reference
+  }), { code: 'FS_IMPORT_SOURCE' });
+  await assert.rejects(() => f.data.readFlowSource(f.c.id, {
+    flowId: row.id, reference, dataVersion: first.dataVersion
+  }), { code: 'FS_QUERY_INPUT' });
   await assert.rejects(() => f.data.readFlowSource(f.c.id,{flowId:row.id,dataVersion:'0'}),{code:'FS_QUERY_STALE'});
   await assert.rejects(() => f.data.readFlowSource(f.c.id,{flowId:row.id,dataVersion:first.dataVersion,filePath:'injected'}),{code:'FS_QUERY_INPUT'});
   assert.throws(() => f.data.queryFlows(f.c.id,{caseId:'other'}),{code:'FS_QUERY_INPUT'});
@@ -67,6 +76,7 @@ test('回源绑定版本与当前批次，跨案查询和旧批次隐藏，重�
     filePath:f.filePath,reimport:true,rule:{...config,platform:storedRule.platform,format_key:storedRule.format_key,rule_version:storedRule.rule_version},policy});
   const current = f.data.queryFlows(f.c.id);
   await assert.rejects(() => f.data.readFlowSource(f.c.id,{flowId:row.id,dataVersion:current.dataVersion}),{code:'FS_IMPORT_SOURCE'});
+  await assert.rejects(() => f.data.readFlowSource(f.c.id, { flowId: row.id, reference }), { code: 'FS_IMPORT_SOURCE' });
   await f.store.createCase({name:'合成另一案',number:'OTHER'});
   assert.throws(() => f.data.listMaterials(f.c.id),{code:'FS_CASE_CONTEXT'});
 });
@@ -109,6 +119,11 @@ test('材料移入回收站同时更新统计、查询和底稿，重开恢复�
   const current = await f.data.readFlowSource(f.c.id,
     { flowId: firstPage.rows[0].id, dataVersion: restored.materials.dataVersion });
   assert.equal(current.values[10], '92233720368547758.07');
+  const originalRow = firstPage.rows[0];
+  const byReference = await f.data.readFlowSource(f.c.id, {
+    flowId: originalRow.id, reference: { sourceSha256: originalRow.source_sha256, sourceLoc: originalRow.source_loc }
+  });
+  assert.deepEqual(byReference, current);
 });
 
 test('微信已批准规则按整数分写入，重复表头按位置回源，平台身份与卡号分别保留', async t => {

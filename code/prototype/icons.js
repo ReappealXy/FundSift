@@ -3,6 +3,7 @@
   'use strict';
   var paths = {
     home: '<path d="m3 10 9-7 9 7"/><path d="M5 9v11h5v-6h4v6h5V9"/>',
+    analysis: '<path d="M21 11a7 7 0 0 1-7 7H8l-5 3v-7a7 7 0 0 1 7-7h4a7 7 0 0 1 7 7Z"/><path d="M8.5 12.5h6"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
     file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
     files: '<path d="M9 3h7l4 4v11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M16 3v4h4M4 7v13a2 2 0 0 0 2 2h9"/>',

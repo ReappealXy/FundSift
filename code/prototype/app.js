@@ -22,7 +22,11 @@
     return `${String(date.getFullYear()).padStart(4,'0')}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
   const now = () => new Date().toLocaleString('sv-SE').slice(0, 16);
-  const labels = {home:'案件工作台',materials:'材料管理',flows:copy.terms.flows,review:'异常复核',exports:'结果导出',trash:'回收站'};
+  const labels = {home:'案件工作台',materials:'材料管理',flows:copy.terms.flows,review:'异常复核',exports:'结果导出',trash:'回收站',analysis:'研判工作台'};
+  const analysis = desktopBridge?.listAnalysisProviders && window.FUND_ANALYSIS;
+  let analysisRoot, analysisContext;
+  const analysisSelection = new Map();
+  const maxAnalysisRows = 20;
   const state = {route:'home',caseId:desktop?null:'case-1',caseQuery:'',caseTab:'all',fileQuery:'',fileTab:'all',filePlatform:'all',flowQuery:'',flowTab:'all',flowPlatform:'all',sourceId:'',page:1,pageSize:15,selected:new Set(),inspected:null,reviewTab:'all',reviewId:null,density:false,dateFrom:'',dateTo:'',minAmount:'',maxAmount:'',exportScope:'all',exportFormat:'xlsx',exportSource:true};
   let lastFocus = null, importQueue = [], modalLayers = null;
   const desktopOperations = new Map();
@@ -113,8 +117,10 @@
   const search = (id, placeholder, value) => `<label class="searchbox">${ico('search',15)}<input id="${id}" placeholder="${placeholder}" value="${esc(value)}" aria-label="${placeholder}" autocomplete="off"></label>`;
   function resetFlowFilters() {Object.assign(state,{flowQuery:'',flowTab:'all',flowPlatform:'all',sourceId:'',page:1,dateFrom:'',dateTo:'',minAmount:'',maxAmount:''});state.selected.clear();}
   function navigate(route, caseId) {
+    if (route === 'analysis' && !analysis) route = 'home';
     if (caseId && caseId !== state.caseId) {state.caseId = caseId;resetFlowFilters();Object.assign(state,{fileQuery:'',fileTab:'all',filePlatform:'all',reviewId:null,reviewTab:'all'});if(desktop){live.epoch++;Object.assign(live,{materials:[],page:null,cursor:null,history:[],source:'',filter:'all',receipt:null,error:'',workpaper:null,exportError:'',cleanup:null});}}
     state.inspected = null;state.route = labels[route] ? route : 'home';
+    analysisSelection.clear();
     if(desktop)resetBulk();
     if (location.hash !== '#' + state.route) location.hash = state.route;
     render();$('#main').scrollTop = 0;
@@ -141,23 +147,49 @@
     const ledgerScroll=$('.desktop-ledger-scroll');
     const sameLedger=ledgerScroll?.dataset.case===state.caseId&&ledgerScroll?.dataset.route===state.route;
     const ledgerRoute=desktop&&['flows','review'].includes(state.route)&&currentCase()?.available!==false&&Boolean(currentCase())&&!desktop.error;
-    $('#main').classList.toggle('workspace-ledger',Boolean(ledgerRoute));
-    renderShell();$('#main').innerHTML = `<div class="page ${state.density ? 'density-compact' : ''}">${desktop?desktopPage():({home:homePage,materials:materialsPage,flows:flowsPage,review:reviewPage,exports:exportsPage}[state.route]||homePage)()}</div>`;renderInspector();
+    const main = $('#main');
+    const analysisRoute = Boolean(analysis && state.route === 'analysis');
+    main.classList.toggle('workspace-ledger',Boolean(ledgerRoute));
+    main.classList.toggle('workspace-analysis', analysisRoute);
+    renderShell();
+    const preservedAnalysis = analysisRoute && renderAnalysis(main);
+    if (!analysisRoute) {
+      main.innerHTML = `<div class="page ${state.density ? 'density-compact' : ''}">${desktop?desktopPage():({home:homePage,materials:materialsPage,flows:flowsPage,review:reviewPage,exports:exportsPage}[state.route]||homePage)()}</div>`;
+    }
+    renderInspector();
     if(sameLedger&&$('.desktop-ledger-scroll'))$('.desktop-ledger-scroll').scrollLeft=ledgerScroll.scrollLeft;
     syncLedgerGeometry();
     if(hasUnifiedTrash)updateBulkSelection();
-    if(scope){
+    if(scope && !(scope === 'main' && preservedAnalysis)){
       const replacement=focusId?document.getElementById(focusId):focusData.action?$$('[data-action]',document.getElementById(scope)).find(el=>el.tagName===tag&&Object.entries(focusData).every(([k,v])=>el.dataset[k]===v)):null;
       (replacement||$('#main')).focus({preventScroll:true});
     }
+  }
+  function renderAnalysis(main) {
+    const c = currentCase();
+    const context = { caseId: c?.id ?? null, caseName: c?.name ?? '', caseNumber: c?.number ?? '' };
+    const alreadyAttached = main.firstElementChild === analysisRoot && Boolean(analysisRoot);
+    if (!analysisRoot) {
+      analysisRoot = document.createElement('div');
+      analysisRoot.id = 'analysis-workbench';
+    }
+    if (!alreadyAttached) main.replaceChildren(analysisRoot);
+    const sameContext = analysisContext && Object.keys(context).every(key => analysisContext[key] === context[key]);
+    if (!alreadyAttached || !sameContext) {
+      analysisContext = context;
+      analysis.mount(analysisRoot, context, openAnalysisSource);
+    }
+    return alreadyAttached && sameContext;
   }
   function renderDesktopShell(){
     $('#sidebar').classList.toggle('sidebar-collapsed',Boolean(compactSidebar));
     const c=currentCase(),ready=!desktop.loading&&!desktop.error&&!desktop.needsWorkspace;
     const canOpen=ready&&c?.available!==false&&Boolean(c),locked=desktop.busy||desktop.saving;
+    const inAnalysis = state.route === 'analysis';
     $('#sidebar').innerHTML=`<div class="brand"><div class="brand-mark">${ico('table',24)}</div><div class="brand-copy"><div class="brand-name">东启勘流</div><div class="brand-sub">资金流水分析工作台</div></div></div>
-      <nav aria-label="案件导航"><div class="nav-group"><button class="nav-item ${state.route==='home'?'active':''}" data-action="nav" data-route="home" ${state.route==='home'?'aria-current="page"':''} ${locked?'disabled':''}>${ico('home')}<span class="nav-label">案件工作台</span></button></div>
-      <div class="nav-title">当前案件</div><button class="case-switch" data-action="switch-case" title="切换案件" ${!ready||!data.cases.length||locked?'disabled':''}><span class="switch-symbol">${ico('folder',16)}</span><span class="grow"><span class="case-label">${esc(c?.number||'尚未打开案件')}</span><span class="case-name truncate" style="display:block">${esc(c?.name||'请先新建或打开案件')}</span></span>${ico('chevronDown',12)}</button>
+      <nav aria-label="案件导航"><div class="nav-group"><button class="nav-item ${state.route==='home'?'active':''}" data-action="nav" data-route="home" ${state.route==='home'?'aria-current="page"':''} ${locked?'disabled':''}>${ico('home')}<span class="nav-label">案件工作台</span></button>
+      ${analysis?`<button class="nav-item ${inAnalysis?'active':''}" data-action="nav" data-route="analysis" ${inAnalysis?'aria-current="page"':''} ${locked?'disabled':''}>${ico('analysis')}<span class="nav-label">研判工作台</span></button>`:''}</div>
+      <div class="nav-title">当前案件</div><button class="case-switch" data-action="${inAnalysis?'view-analysis-case':'switch-case'}" title="${inAnalysis?'查看当前案件':'切换案件'}" ${locked||(!inAnalysis&&(!ready||!data.cases.length))?'disabled':''}><span class="switch-symbol">${ico('folder',16)}</span><span class="grow"><span class="case-label">${esc(c?.number||'尚未打开案件')}</span><span class="case-name truncate" style="display:block">${esc(c?.name||'请先新建或打开案件')}</span></span>${ico('chevronDown',12)}</button>
       <div class="nav-group">${[['materials','files'],['flows','table'],['review','alert'],['exports','download']].map(([r,i])=>`<button class="nav-item ${state.route===r?'active':''}" data-action="nav" data-route="${r}" ${state.route===r?'aria-current="page"':''} ${!canOpen||locked?'disabled':''}>${ico(i)}<span class="nav-label">${labels[r]}</span></button>`).join('')}</div></nav>
       <div class="sidebar-bottom">${typeof desktopBridge.listRecycleBin==='function'? `<button class="nav-item ${state.route==='trash'?'active':''}" data-action="nav" data-route="trash" ${state.route==='trash'?'aria-current="page"':''} ${!ready||locked?'disabled':''}>${ico('trash')}<span class="nav-label">回收站</span></button>`:''}
       <button class="nav-item" data-action="help" title="${copy.terms.help}" ${locked?'disabled':''}>${ico('help')}<span class="nav-label">${copy.terms.help}</span></button>
@@ -267,6 +299,7 @@
     };
     const sourceLocation=`${readable(row.source_file_name)} · ${readable(row.source_loc)}`;
     return `<tr>${columns.map(([key])=>{
+      if(key==='analysis-select')return `<td class="desktop-select-row"><input type="checkbox" data-analysis-flow="${esc(row.id)}" aria-label="选择流水 ${esc(row.id)} 发起研判" ${analysisSelection.has(row.id)?'checked':''} ${disabled}></td>`;
       if(key.endsWith('-raw')||key.endsWith('-repaired')){
         const base=key.replace(/-(raw|repaired)$/,'');
         const original=row[rawLedgerFields[base]]??displayed[base];
@@ -300,9 +333,10 @@
       const pair=[[Object.hasOwn(rawLedgerFields,key)?key+'-raw':key,name+'（原始）',width],[key+'-repaired',name+'（修复后）',width]];
       return Object.hasOwn(rawLedgerFields,key)?[[key,name,width],...pair]:pair;
     });
+    if(analysis)columns.unshift(['analysis-select','选择',46]);
     const columnTags=columns.map(([key,,width])=>`<col data-column="${key}" style="width:${ledgerWidths.get(key)??width}px">`).join('');
     const headers=columns.map(([key,name])=>`<th scope="col" data-column="${key}" class="${key==='actions'?'ledger-pinned':`ledger-${key}`}">${name}
-      ${key==='actions'?'':`<button class="ledger-resize" type="button" data-resize="${key}" title="拖动调整列宽" aria-label="调整${name}列宽"></button>`}</th>`).join('');
+      ${['actions','analysis-select'].includes(key)?'':`<button class="ledger-resize" type="button" data-resize="${key}" title="拖动调整列宽" aria-label="调整${name}列宽"></button>`}</th>`).join('');
     const table=`<table class="data-table desktop-ledger" aria-label="${label}"><colgroup>${columnTags}</colgroup>
       <thead><tr>${headers}</tr></thead><tbody>${rows.map(row=>ledgerRow(row,disabled,columns)).join('')}</tbody></table>`;
     const message=live.loading?empty('正在读取流水','请等待本地数据返回。')
@@ -325,7 +359,7 @@
     const offsets=widths.map((width,index)=>{
       const left=offset;
       offset+=width;
-      return index<=requested&&offset<=limit?left:null;
+      return (columns[index].dataset.column==='analysis-select'||index<=requested&&offset<=limit)?left:null;
     });
     const count=offsets.filter(offset=>offset!=null).length;
     const freeze=$('#desktop-freeze-column');
@@ -404,6 +438,7 @@
       </div>
       ${desktopLedgerTable(rows,disabled,review)}
       <div class="table-footer"><span>共 ${esc(page?.total??'—')} 条 · 第 ${live.history.length+1} 页</span><span class="push"></span>
+        ${analysis?`<span id="analysis-selection-count" aria-live="polite">已选 ${analysisSelection.size} 笔</span>${btn('发起研判','desktop-start-analysis','analysis','small primary',disabled||!analysisSelection.size?'disabled':'')}`:''}
         ${btn('上一页','desktop-prev',null,'small',!live.history.length||disabled?'disabled':'')}
         ${btn('下一页','desktop-next',null,'small',!page?.nextCursor||disabled?'disabled':'')}
       </div>
@@ -412,7 +447,7 @@
   async function loadDesktopPage(reset=false){
     if(!desktop||!['materials','flows','review'].includes(state.route)||!currentCase()||desktop.error)return;
     const epoch=++live.epoch,caseId=state.caseId,route=state.route;
-    if(reset){live.cursor=null;live.history=[];live.page=null;}
+    if(reset){live.cursor=null;live.history=[];live.page=null;analysisSelection.clear();}
     live.loading=true;live.error='';render();
     try{
       const materials=await desktopCall('listMaterials',caseId);
@@ -423,10 +458,51 @@
         if(route==='review'||live.filter!=='all')filters.status=route==='review'?'pending':live.filter;
         const page=await desktopCall('queryFlows',caseId,{limit:50,cursor:live.cursor,filters});
         if(epoch!==live.epoch||caseId!==state.caseId||route!==state.route)return;
+        if (live.page?.dataVersion !== page.dataVersion) analysisSelection.clear();
         live.page=page;
       }
-    }catch(error){if(epoch===live.epoch){live.error=desktopError(error);live.page=null;}}
+    }catch(error){if(epoch===live.epoch){live.error=desktopError(error);live.page=null;analysisSelection.clear();}}
     finally{if(epoch===live.epoch){live.loading=false;render();}}
+  }
+  function selectAnalysisFlow(input) {
+    if (input.checked && analysisSelection.size >= maxAnalysisRows) {
+      input.checked = false;
+      toast(`每次最多可选 ${maxAnalysisRows} 笔流水。`);
+      return;
+    }
+    const id = input.dataset.analysisFlow;
+    const row = live.page?.rows.find(item => item.id === id);
+    if (input.checked && row) analysisSelection.set(id, row);
+    else analysisSelection.delete(id);
+    $('#analysis-selection-count').textContent = `已选 ${analysisSelection.size} 笔`;
+    $('[data-action="desktop-start-analysis"]').disabled = !analysisSelection.size;
+  }
+  function accountTail(value) {
+    const compact = String(value ?? '').normalize('NFKC').replace(/[\s\p{Cf}-]/gu, '');
+    return /^[0-9*•]{8,}$/.test(compact) && /\d{4}$/.test(compact) ? compact.slice(-4) : null;
+  }
+  function startFlowAnalysis() {
+    if (!analysis || !analysisSelection.size || desktop.busy || live.loading || !currentCase()) return;
+    const records = [...analysisSelection.values()].map((row, index) => ({
+      number: index + 1,
+      flowId: row.id,
+      sourceSha256: row.source_sha256,
+      sourceLoc: row.source_loc,
+      fields: {
+        渠道: row.platform,
+        交易时间: row.txn_time,
+        方向: row.direction,
+        金额: row.amount == null ? null : exactMoney(row.amount),
+        币种: row.currency,
+        本方账号尾号: accountTail(row.ledger?.account ?? row.acct_no),
+        对方账号尾号: accountTail(row.ledger?.counterpartyAccount ?? row.peer_acct),
+        本方银行卡尾号: accountTail(row.ledger?.ownCard),
+        对方银行卡尾号: accountTail(row.ledger?.peerCard),
+        状态: row.status === 'confirmed' ? '已确认' : '待核',
+      },
+    }));
+    navigate('analysis');
+    analysis.startFromFlows(records);
   }
   async function desktopImport(sourceFileId,batchId){
     if(desktop.busy||live.loading||!currentCase())return;
@@ -571,13 +647,26 @@
     }).join('')}</tbody></table>`;
   }
   async function desktopSource(id){
-    if(desktop.busy||live.loading||!live.page)return;
+    if(live.loading||!live.page)return;
+    return showFlowSource(state.caseId,{flowId:id,dataVersion:live.page.dataVersion});
+  }
+  function openAnalysisSource(caseId, record) {
+    if (state.route !== 'analysis' || caseId !== state.caseId) return;
+    const { flowId, sourceSha256, sourceLoc } = record;
+    return showFlowSource(caseId, { flowId, reference: { sourceSha256, sourceLoc } });
+  }
+  async function showFlowSource(caseId, input) {
+    if(desktop.busy||caseId!==state.caseId)return;
     desktop.busy=true;render();
     try{
-      const source=await desktopCall('readFlowSource',state.caseId,{flowId:id,dataVersion:live.page.dataVersion});
+      const source=await desktopCall('readFlowSource',caseId,input);
       const r=source.standard;
       modal('原始记录 · 只读',`<p class="preview-note">归档原件已核验。格式控制字符显示为转义文本；原始字节与字段保留。</p><p>${esc(readable(source.fileName))} · ${esc(source.sourceLoc)}</p><div class="cell-note num source-hash">SHA256 ${esc(source.sourceSha256)}</div><div class="source-standard">${r.initialRule?'当前金额（含人工复核）':'标准金额'}：${exactMoney(r.amount)} 元 · ${esc(r.currency||'币种未知')} · ${status(r.status)}<br>${esc(r.pendingReasons.map(p=>p.detail).join('；')||'没有未解决待核原因')}${sourceMoneyExplanation(source)}</div>${sourceFieldTable(source)}<details><summary>保存时的规则依据</summary><pre class="derivation-json">${esc(JSON.stringify(source.savedDerivation,null,2))}</pre></details>`,btn('关闭','close-modal'),true);
-    }catch(error){live.error=desktopError(error);toast(live.error);}
+    }catch(error){
+      const message=desktopError(error);
+      if (!input.reference) live.error=message;
+      toast(message);
+    }
     finally{desktop.busy=false;render();}
   }
   function reviewHistoryView(history,batchId,showLocation=false){
@@ -1087,6 +1176,11 @@
     if(desktop.busy||desktop.saving)return;
     modal('切换案件',`<div class="search-results" style="margin:0">${data.cases.map(c=>`<button class="search-result" data-action="choose-case" data-id="${esc(c.id)}">${ico('folder',20)}<span class="grow"><span>${esc(c.name)}</span><span class="cell-note" style="display:block">${esc(c.number)}</span></span>${c.available===false?status('error','暂不可用'):c.id===state.caseId?ico('check',17):ico('arrowRight',14)}</button>`).join('')}</div>`,btn('新建案件','new-case','plus'));
   }
+  function viewAnalysisCase(){
+    const c = currentCase();
+    const details = c ? `<div class="field"><strong>${esc(c.name)}</strong><span>${esc(c.number)}</span></div>` : '<p>尚未打开案件。</p>';
+    modal('当前案件', details, btn('关闭', 'close-modal'));
+  }
   function desktopHelp(){
     const guide=copy.help.sections.map(section=>`<section class="help-section"><h3>${section.title}</h3>${section.body.map(body=>`<p>${body}</p>`).join('')}</section>`).join('');
     const move=desktop?`<section class="help-section"><h3>${copy.help.moveTitle}</h3>${copy.help.move.map(body=>`<p>${body}</p>`).join('')}</section>`:'';
@@ -1293,7 +1387,8 @@
     // Keep every demonstration write action unavailable in the production shell.
     Object.keys(actions).forEach(key=>{actions[key]=()=>{};});
     Object.assign(actions,{
-      nav:el=>{if(!desktop.busy&&!desktop.saving&&(['home','trash'].includes(el.dataset.route)||currentCase()?.available!==false&&currentCase()))navigate(el.dataset.route);},
+      nav:el=>{if(!desktop.busy&&!desktop.saving&&(['home','trash','analysis'].includes(el.dataset.route)||currentCase()?.available!==false&&currentCase()))navigate(el.dataset.route);},
+      'view-analysis-case':viewAnalysisCase,
       'retry-workspace':()=>loadDesktop(),
       'choose-workspace':()=>{if(desktop.locationKnown&&desktop.needsWorkspace){closeModal();if(document.body.classList.contains('intro-visible'))window.FUND_INTRO?.enter();loadDesktop(true);}},
       'new-case':desktopNewCase,'save-case':saveDesktopCase,
@@ -1325,6 +1420,7 @@
       'desktop-export-workpaper':desktopExport,'refresh-data':()=>loadDesktopPage(true),
       'material-flows':el=>{live.source=el.dataset.id;navigate('flows');},
       'desktop-source':el=>desktopSource(el.dataset.id),
+      'desktop-start-analysis':startFlowAnalysis,
       'desktop-review-open':el=>desktopOpenReview(el.dataset.id,el.dataset.mode),
       'desktop-review-note':()=>chooseReviewMode('note'),
       'desktop-review-resolve':()=>chooseReviewMode('resolve'),
@@ -1353,6 +1449,7 @@
   document.addEventListener('input',event=>{if(!event.isComposing&&!composing)handleInput(event.target);});
   document.addEventListener('change',event=>{
     const el=event.target,map={'file-platform':'filePlatform','flow-platform':'flowPlatform','page-size':'pageSize'};
+    if(el.dataset.analysisFlow){selectAnalysisFlow(el);return;}
     if(el.name==='desktop-bulk-mode'){bulk.mode=el.value;bulk.ids.clear();render();$(`[name="desktop-bulk-mode"][value="${el.value}"]`).focus();return;}
     if(el.id==='desktop-bulk-all'){bulk.ids=new Set(el.checked?$$('[data-bulk-id]').map(input=>input.dataset.bulkId):[]);updateBulkSelection();return;}
     if(el.dataset.bulkId){
@@ -1418,7 +1515,7 @@
   document.addEventListener('fundsift:enter-workspace',()=>navigate('home'));
   document.addEventListener('fundsift:show-intro',()=>{closeModal();state.inspected=null;renderInspector();$('#toast-root').replaceChildren();});
   document.addEventListener('fundsift:resume-workspace',()=>render());
-  if(!desktop&&labels[location.hash.slice(1)])state.route=location.hash.slice(1);
+  if(!desktop&&labels[location.hash.slice(1)]&&location.hash!=='#analysis')state.route=location.hash.slice(1);
   if(desktop&&typeof desktopBridge.onOperationStatus==='function'){
     const panel=document.createElement('div');
     panel.id='desktop-operation-status';panel.className='desktop-operation-status';panel.hidden=true;
