@@ -22,9 +22,11 @@
     return `${String(date.getFullYear()).padStart(4,'0')}-${pad(date.getMonth()+1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
   const now = () => new Date().toLocaleString('sv-SE').slice(0, 16);
-  const labels = {home:'案件工作台',materials:'材料管理',flows:copy.terms.flows,review:'异常复核',exports:'结果导出',trash:'回收站',analysis:'研判工作台'};
+  const labels = {home:'案件工作台',materials:'材料管理',flows:copy.terms.flows,review:'异常复核',exports:'结果导出',trash:'回收站',analysis:'研判工作台',graph:'资金图谱'};
   const analysis = desktopBridge?.listAnalysisProviders && window.FUND_ANALYSIS;
+  const graph = desktopBridge?.getGraphSettings && window.FUND_GRAPH;
   let analysisRoot, analysisContext;
+  let graphRoot, graphContext;
   const analysisSelection = new Map();
   const maxAnalysisRows = 20;
   const state = {route:'home',caseId:desktop?null:'case-1',caseQuery:'',caseTab:'all',fileQuery:'',fileTab:'all',filePlatform:'all',flowQuery:'',flowTab:'all',flowPlatform:'all',sourceId:'',page:1,pageSize:15,selected:new Set(),inspected:null,reviewTab:'all',reviewId:null,density:false,dateFrom:'',dateTo:'',minAmount:'',maxAmount:'',exportScope:'all',exportFormat:'xlsx',exportSource:true};
@@ -86,13 +88,16 @@
     if(!current){panel.replaceChildren();return;}
     panel.dataset.operationId=String(current.operationId);
     panel.classList.toggle('is-waiting',current.waitingLong);
-    const phase=current.operation==='export-workpaper'&&current.phase==='publishing'?'正在保存底稿':copy.operation.phases[current.phase];
+    const graphSync=current.operation==='graph-sync';
+    const phase=current.operation==='export-workpaper'&&current.phase==='publishing'?'正在保存底稿':
+      graphSync&&current.phase==='importing'?'正在写入资金图谱':copy.operation.phases[current.phase];
     const title=`${copy.operation.names[current.operation]} · ${phase}`;
     const duration=current.elapsedMs>=1000?` · ${copy.operation.elapsed.replace('{seconds}',String(Math.floor(current.elapsedMs/1000)))}`:'';
     let measured='';
     if(current.progress?.writtenRows!==undefined){
       const rows=`${current.progress.writtenRows} / ${current.progress.totalRows??'—'} 条`;
-      measured=current.operation==='export-workpaper'?`已生成 ${rows}。`:`已写入 ${rows}。待核 ${current.progress.pendingRows??'—'} 条。`;
+      measured=current.operation==='export-workpaper'?`已生成 ${rows}。`:
+        graphSync?`已同步 ${rows}。`:`已写入 ${rows}。待核 ${current.progress.pendingRows??'—'} 条。`;
     }else if(current.progress?.copiedBytes!==undefined){
       measured=`已归档 ${current.progress.copiedBytes} / ${current.progress.totalBytes??'—'} 字节。`;
     }
@@ -118,6 +123,7 @@
   function resetFlowFilters() {Object.assign(state,{flowQuery:'',flowTab:'all',flowPlatform:'all',sourceId:'',page:1,dateFrom:'',dateTo:'',minAmount:'',maxAmount:''});state.selected.clear();}
   function navigate(route, caseId) {
     if (route === 'analysis' && !analysis) route = 'home';
+    if (route === 'graph' && !graph) route = 'home';
     if (caseId && caseId !== state.caseId) {state.caseId = caseId;resetFlowFilters();Object.assign(state,{fileQuery:'',fileTab:'all',filePlatform:'all',reviewId:null,reviewTab:'all'});if(desktop){live.epoch++;Object.assign(live,{materials:[],page:null,cursor:null,history:[],source:'',filter:'all',receipt:null,error:'',workpaper:null,exportError:'',cleanup:null});}}
     state.inspected = null;state.route = labels[route] ? route : 'home';
     analysisSelection.clear();
@@ -149,21 +155,40 @@
     const ledgerRoute=desktop&&['flows','review'].includes(state.route)&&currentCase()?.available!==false&&Boolean(currentCase())&&!desktop.error;
     const main = $('#main');
     const analysisRoute = Boolean(analysis && state.route === 'analysis');
+    const graphRoute = Boolean(graph && state.route === 'graph');
     main.classList.toggle('workspace-ledger',Boolean(ledgerRoute));
     main.classList.toggle('workspace-analysis', analysisRoute);
+    main.classList.toggle('workspace-graph', graphRoute);
     renderShell();
     const preservedAnalysis = analysisRoute && renderAnalysis(main);
-    if (!analysisRoute) {
+    const preservedGraph = graphRoute && renderGraph(main);
+    if (!analysisRoute && !graphRoute) {
       main.innerHTML = `<div class="page ${state.density ? 'density-compact' : ''}">${desktop?desktopPage():({home:homePage,materials:materialsPage,flows:flowsPage,review:reviewPage,exports:exportsPage}[state.route]||homePage)()}</div>`;
     }
     renderInspector();
     if(sameLedger&&$('.desktop-ledger-scroll'))$('.desktop-ledger-scroll').scrollLeft=ledgerScroll.scrollLeft;
     syncLedgerGeometry();
     if(hasUnifiedTrash)updateBulkSelection();
-    if(scope && !(scope === 'main' && preservedAnalysis)){
+    if(scope && !(scope === 'main' && (preservedAnalysis || preservedGraph))){
       const replacement=focusId?document.getElementById(focusId):focusData.action?$$('[data-action]',document.getElementById(scope)).find(el=>el.tagName===tag&&Object.entries(focusData).every(([k,v])=>el.dataset[k]===v)):null;
       (replacement||$('#main')).focus({preventScroll:true});
     }
+  }
+  function renderGraph(main) {
+    const c = currentCase();
+    const context = { caseId: c?.id ?? null, caseName: c?.name ?? '', caseNumber: c?.number ?? '' };
+    const attached = Boolean(graphRoot && main.firstElementChild === graphRoot);
+    if (!graphRoot) {
+      graphRoot = document.createElement('div');
+      graphRoot.id = 'funds-graph';
+    }
+    if (!attached) main.replaceChildren(graphRoot);
+    const sameContext = graphContext && Object.keys(context).every(key => graphContext[key] === context[key]);
+    if (!attached || !sameContext) {
+      graphContext = context;
+      graph.mount(graphRoot, context, openFlowReference);
+    }
+    return attached && sameContext;
   }
   function renderAnalysis(main) {
     const c = currentCase();
@@ -188,7 +213,8 @@
     const inAnalysis = state.route === 'analysis';
     $('#sidebar').innerHTML=`<div class="brand"><div class="brand-mark">${ico('table',24)}</div><div class="brand-copy"><div class="brand-name">东启勘流</div><div class="brand-sub">资金流水分析工作台</div></div></div>
       <nav aria-label="案件导航"><div class="nav-group"><button class="nav-item ${state.route==='home'?'active':''}" data-action="nav" data-route="home" ${state.route==='home'?'aria-current="page"':''} ${locked?'disabled':''}>${ico('home')}<span class="nav-label">案件工作台</span></button>
-      ${analysis?`<button class="nav-item ${inAnalysis?'active':''}" data-action="nav" data-route="analysis" ${inAnalysis?'aria-current="page"':''} ${locked?'disabled':''}>${ico('analysis')}<span class="nav-label">研判工作台</span></button>`:''}</div>
+      ${analysis?`<button class="nav-item ${inAnalysis?'active':''}" data-action="nav" data-route="analysis" ${inAnalysis?'aria-current="page"':''} ${locked?'disabled':''}>${ico('analysis')}<span class="nav-label">研判工作台</span></button>`:''}
+      ${graph?`<button class="nav-item ${state.route==='graph'?'active':''}" data-action="nav" data-route="graph" ${state.route==='graph'?'aria-current="page"':''} ${locked?'disabled':''}>${ico('graph')}<span class="nav-label">资金图谱</span></button>`:''}</div>
       <div class="nav-title">当前案件</div><button class="case-switch" data-action="${inAnalysis?'view-analysis-case':'switch-case'}" title="${inAnalysis?'查看当前案件':'切换案件'}" ${locked||(!inAnalysis&&(!ready||!data.cases.length))?'disabled':''}><span class="switch-symbol">${ico('folder',16)}</span><span class="grow"><span class="case-label">${esc(c?.number||'尚未打开案件')}</span><span class="case-name truncate" style="display:block">${esc(c?.name||'请先新建或打开案件')}</span></span>${ico('chevronDown',12)}</button>
       <div class="nav-group">${[['materials','files'],['flows','table'],['review','alert'],['exports','download']].map(([r,i])=>`<button class="nav-item ${state.route===r?'active':''}" data-action="nav" data-route="${r}" ${state.route===r?'aria-current="page"':''} ${!canOpen||locked?'disabled':''}>${ico(i)}<span class="nav-label">${labels[r]}</span></button>`).join('')}</div></nav>
       <div class="sidebar-bottom">${typeof desktopBridge.listRecycleBin==='function'? `<button class="nav-item ${state.route==='trash'?'active':''}" data-action="nav" data-route="trash" ${state.route==='trash'?'aria-current="page"':''} ${!ready||locked?'disabled':''}>${ico('trash')}<span class="nav-label">回收站</span></button>`:''}
@@ -317,7 +343,7 @@
         return `<td class="ledger-status">${status(row.status)}${classification}${explanation}</td>`;
       }
       if(key==='actions')return `<td class="ledger-pinned"><div class="ledger-actions">
-        ${btn('查看原文','desktop-source','external','small',`${attrs} title="${esc(sourceLocation)}"`)}${ledgerReviewButtons(row,attrs)}
+        ${btn('查看原文','desktop-source','external','small',`${attrs} title="${esc(sourceLocation)}"`)}${graph?btn('查看资金关系','desktop-flow-graph','graph','small',attrs):''}${ledgerReviewButtons(row,attrs)}
       </div></td>`;
       const content=ledgerText(displayed[key]);
       const unit=key==='amount'&&row.currency&&row.currency!=='CNY'?` <span class="ledger-currency">${ledgerText(row.currency)}</span>`:'';
@@ -651,7 +677,10 @@
     return showFlowSource(state.caseId,{flowId:id,dataVersion:live.page.dataVersion});
   }
   function openAnalysisSource(caseId, record) {
-    if (state.route !== 'analysis' || caseId !== state.caseId) return;
+    if (state.route === 'analysis') return openFlowReference(caseId, record);
+  }
+  function openFlowReference(caseId, record) {
+    if (!['analysis','graph'].includes(state.route) || caseId !== state.caseId) return;
     const { flowId, sourceSha256, sourceLoc } = record;
     return showFlowSource(caseId, { flowId, reference: { sourceSha256, sourceLoc } });
   }
@@ -1387,7 +1416,7 @@
     // Keep every demonstration write action unavailable in the production shell.
     Object.keys(actions).forEach(key=>{actions[key]=()=>{};});
     Object.assign(actions,{
-      nav:el=>{if(!desktop.busy&&!desktop.saving&&(['home','trash','analysis'].includes(el.dataset.route)||currentCase()?.available!==false&&currentCase()))navigate(el.dataset.route);},
+      nav:el=>{if(!desktop.busy&&!desktop.saving&&(['home','trash','analysis','graph'].includes(el.dataset.route)||currentCase()?.available!==false&&currentCase()))navigate(el.dataset.route);},
       'view-analysis-case':viewAnalysisCase,
       'retry-workspace':()=>loadDesktop(),
       'choose-workspace':()=>{if(desktop.locationKnown&&desktop.needsWorkspace){closeModal();if(document.body.classList.contains('intro-visible'))window.FUND_INTRO?.enter();loadDesktop(true);}},
@@ -1420,6 +1449,11 @@
       'desktop-export-workpaper':desktopExport,'refresh-data':()=>loadDesktopPage(true),
       'material-flows':el=>{live.source=el.dataset.id;navigate('flows');},
       'desktop-source':el=>desktopSource(el.dataset.id),
+      'desktop-flow-graph':el=>{
+        if (!graph || desktop.busy || live.loading) return;
+        navigate('graph');
+        graph.openFlow(el.dataset.id);
+      },
       'desktop-start-analysis':startFlowAnalysis,
       'desktop-review-open':el=>desktopOpenReview(el.dataset.id,el.dataset.mode),
       'desktop-review-note':()=>chooseReviewMode('note'),
@@ -1515,7 +1549,7 @@
   document.addEventListener('fundsift:enter-workspace',()=>navigate('home'));
   document.addEventListener('fundsift:show-intro',()=>{closeModal();state.inspected=null;renderInspector();$('#toast-root').replaceChildren();});
   document.addEventListener('fundsift:resume-workspace',()=>render());
-  if(!desktop&&labels[location.hash.slice(1)]&&location.hash!=='#analysis')state.route=location.hash.slice(1);
+  if(!desktop&&labels[location.hash.slice(1)]&&!['#analysis','#graph'].includes(location.hash))state.route=location.hash.slice(1);
   if(desktop&&typeof desktopBridge.onOperationStatus==='function'){
     const panel=document.createElement('div');
     panel.id='desktop-operation-status';panel.className='desktop-operation-status';panel.hidden=true;

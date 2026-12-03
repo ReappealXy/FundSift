@@ -9,6 +9,7 @@ const { chooseWorkspace } = require('./workspace-choice.cjs');
 const { createOperationStatus, sanitizeReceipt } = require('./operation-status.cjs');
 const { BATCH_FORMATS, scanBatchImport, createBatchPreview, selectBatchFiles, verifyBatchFile } = require('./batch-import.cjs');
 const { createAnalysisService } = require('./analysis-service.cjs');
+const { createGraphService } = require('./graph-service.cjs');
 
 const pagePath = path.resolve(__dirname, '../prototype/index.html');
 const pageURL = pathToFileURL(pagePath).href;
@@ -210,6 +211,7 @@ function registerAnalysis(service) {
 async function start() {
   settingsPath = path.join(app.getPath('userData'), 'workspace.json');
   registerAnalysis(createAnalysisService({ directory: app.getPath('userData'), safeStorage }));
+  const graph = createGraphService({ directory: app.getPath('userData'), safeStorage });
   worker = new WorkerClient(schemaPath, { onProgress: ({ phase, progress }) =>
     activeStatus?.update(phase, batchFileProgress ? { ...progress, ...batchFileProgress } : progress) });
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -286,10 +288,19 @@ async function start() {
     const confirmation = smokeConfig ? { response: 0 } : await dialog.showMessageBox(window, {
       type: 'warning', title: '清空回收站',
       message: `永久删除回收站中的 ${count} 项？`,
-      detail: '案件、归档副本及对应的流水和复核记录将删除，无法恢复。',
+      detail: '案件、归档副本及对应的流水和复核记录将删除，无法恢复。如果已有 Neo4j 图谱副本，软件会先清除受影响案件的图谱。',
       buttons: ['取消', '永久清空'], defaultId: 0, cancelId: 0, noLink: true
     });
     if (confirmation.response !== 1 && !smokeConfig) return { cancelled: true };
+    const bin = await worker.request('listRecycleBin');
+    const caseIds = bin.cases.map(item => item.id);
+    const materialIds = bin.materials.map(item => item.caseId + '/' + item.id);
+    const same = (current, selected) => Array.isArray(selected) &&
+      JSON.stringify([...current].sort()) === JSON.stringify([...selected].sort());
+    if (same(caseIds, selection.caseIds) && same(materialIds, selection.materialIds)) {
+      const affected = [...new Set([...caseIds, ...bin.materials.map(item => item.caseId)])];
+      if (affected.length) await graph.purge(affected);
+    }
     return worker.request('emptyRecycleBin', selection);
   });
   function requireCurrentCase(id) {
@@ -297,6 +308,39 @@ async function start() {
       throw Object.assign(new Error('当前案件已变化，请重新打开案件后操作。'), { code: 'FS_CASE_CONTEXT' });
     }
   }
+  const graphVersion = async caseId => {
+    requireCurrentCase(caseId);
+    return (await worker.request('getGraphVersion', caseId)).dataVersion;
+  };
+  register('graph-settings', () => graph.configuration());
+  register('graph-test', config => graph.test(config));
+  register('graph-save', config => graph.save(config));
+  register('graph-status', async caseId => graph.status({ caseId, dataVersion: await graphVersion(caseId) }));
+  register('graph-sync', async caseId => graph.sync({
+    caseId,
+    dataVersion: await graphVersion(caseId),
+    readPage: options => worker.request('queryGraphPage', caseId, options),
+    readVersion: () => graphVersion(caseId),
+    onProgress: value => activeStatus?.update('importing', value),
+  }));
+  register('graph-clear', async caseId => {
+    const dataVersion = await graphVersion(caseId);
+    const confirmation = smokeConfig ? { response: 1 } : await dialog.showMessageBox(window, {
+      type: 'question', title: '清除当前案件图谱',
+      message: '清除当前案件在 Neo4j 中的图谱副本？',
+      detail: '可以随时重新同步。案件原件、流水和复核记录均由东启勘流保存。',
+      buttons: ['取消', '清除图谱'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (confirmation.response === 1) await graph.purge([caseId]);
+    return graph.status({ caseId, dataVersion });
+  });
+  register('graph-query', async (caseId, options) => graph.query({
+    caseId,
+    dataVersion: await graphVersion(caseId),
+    flowId: options?.flowId,
+    depth: options?.hops,
+    direction: options?.direction,
+  }));
   register('list-materials', async caseId => { requireCurrentCase(caseId); return worker.request('listMaterials', caseId); });
   register('list-removed-materials', caseId => { requireCurrentCase(caseId); return worker.request('listRemovedMaterials', caseId); });
   register('remove-material', (caseId, sourceFileId) => { requireCurrentCase(caseId); return worker.request('removeMaterial', caseId, sourceFileId); });

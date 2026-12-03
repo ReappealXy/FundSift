@@ -154,10 +154,26 @@ async function seed(script, ...args) {
   const output = path.join(root, 'artifacts', 'm0-hardening-' + version + (packaged ? '-packaged' : '-development'));
   await fs.mkdir(output, { recursive: true });
   const results = [];
-  const { createImportFixtures, createFailedImportFixture } = require('./import-smoke-fixtures.cjs');
+  const { createImportFixtures, createFailedImportFixture, createCcbFixture } = require('./import-smoke-fixtures.cjs');
   const importDirectory = path.join(temp, 'import-fixtures');
   const importFixtures = createImportFixtures(importDirectory);
   const failedFixture = createFailedImportFixture(importDirectory);
+  const graphUri = process.env.FUNDSIFT_GRAPH_TEST_URI;
+  let graph;
+  if (graphUri) {
+    const password = process.env.FUNDSIFT_GRAPH_TEST_PASSWORD;
+    if (!password) throw new Error('Set FUNDSIFT_GRAPH_TEST_PASSWORD for the isolated Neo4j instance.');
+    const { HEADERS, FORMAT_KEY } = require('../code/desktop/ccb-account.cjs');
+    const filePath = path.join(importDirectory, 'synthetic-graph.xlsx');
+    const account = '100000000000000000';
+    const row = (from, to, amount, bank = '中国建设银行') => {
+      const fields = { 账号: account + from, 对方账号: account + to, 对方行名: bank, 币种: '人民币元',
+        交易日期: '2026-02-28', 交易时间: '12:34:56', 借贷方向: '借', 交易金额: amount };
+      return HEADERS.map(header => fields[header] ?? '');
+    };
+    createCcbFixture(filePath, [row(1, 2, '25.51'), row(2, 3, '10.00'), row(1, 4, '5.05', '中国工商银行')]);
+    graph = { uri: graphUri, user: 'neo4j', database: 'neo4j', password, filePath, formatKey: FORMAT_KEY };
+  }
   const batchFolder = path.join(temp, 'batch-fixtures');
   const batchNested = path.join(batchFolder, 'nested');
   await fs.mkdir(batchNested, { recursive: true });
@@ -176,6 +192,7 @@ async function seed(script, ...args) {
     for (const phase of ['create', 'reopen']) {
       if (phase === 'reopen') await seed('scripts/import-smoke-fixtures.cjs', workspace, importDirectory);
       const config = { phase, profile, workspace, analysis: analysis.fixture, ...(phase === 'create' ? {
+        graph,
         importFixtures: [...importFixtures, importFixtures[0], failedFixture], exportFolder
       } : {batchFolder}), result: path.join(output, phase + '.json'), screenshot: path.join(output, phase + '.png') };
       results.push(await launch(config, path.join(temp, phase + '.json')));
@@ -183,6 +200,7 @@ async function seed(script, ...args) {
     }
     analysis.verify();
     console.log('PASS ' + (packaged ? 'packaged ' : '') + 'analysis workbench model request lifecycle');
+    if (graph) console.log('PASS ' + (packaged ? 'packaged ' : '') + 'live Neo4j desktop graph lifecycle');
   } finally { await analysis.close(); }
   console.log('Screenshots and results:', output);
   console.log('Synthetic temporary workspace:', temp);

@@ -9,6 +9,7 @@ const { queryFlowPage } = require('./flow-query.cjs');
 const { effectiveFlowFrom, runCaseTransaction, withCaseReadSnapshot } = require('./hardening.cjs');
 const { assertInt64 } = require('./money.cjs');
 const { queryRelationCandidates } = require('./relation-candidates.cjs');
+const { getGraphVersion, queryGraphPage } = require('./graph-data.cjs');
 const { getReviewContext, saveReview, listMaterialReviewHistory } = require('./manual-review.cjs');
 
 function fail(code, message) { throw Object.assign(new Error(message), { code }); }
@@ -161,6 +162,12 @@ class DesktopData {
     const {db} = this.context(caseId);
     if (!keys(options, ['limit'])) fail('FS_QUERY_INPUT', '关系候选查询参数无效。');
     return queryRelationCandidates(db,{...options,caseId});
+  }
+  getGraphVersion(caseId) {
+    return getGraphVersion(this.context(caseId).db, caseId);
+  }
+  queryGraphPage(caseId, options) {
+    return queryGraphPage(this.context(caseId).db, caseId, options);
   }
   async getReview(caseId, flowId) {
     const { db, record } = this.context(caseId);

@@ -213,6 +213,85 @@ async function runAnalysisChecks({ window, config, getState, js, wait, verify })
   await click('.analysis-session:nth-child(2)');
 }
 
+async function runGraphChecks({ window, config, worker, getState, js, wait, verify }) {
+  const { uri, user, database, password, filePath, formatKey } = config.graph;
+  const select = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const click = async selector => {
+    await wait(`${select(selector)} && !${select(selector)}.disabled`);
+    await js(`${select(selector)}.click()`);
+  };
+  const action = name => `[data-graph-action="${name}"]`;
+  const nav = route => `[data-action=nav][data-route="${route}"]`;
+  const state = label => `${select('.funds-graph-state')}?.textContent === ${JSON.stringify(label)}`;
+  const active = await getState();
+  const caseId = active.currentCaseId;
+  const otherId = active.cases.find(item => item.id !== caseId).id;
+  const imported = await worker.request('importFile', caseId, {
+    filePath, formatKey, confirmedCny: false, confirmedAt: new Date().toISOString(),
+  });
+  const materialId = String(imported.receipt.sourceFileId);
+  const rows = (await worker.request('queryGraphPage', caseId, {})).rows;
+  const anchor = rows.find(row => row.amount === '-2551');
+  const second = rows.find(row => row.amount === '-1000');
+  const candidate = rows.find(row => row.amount === '-505');
+  assert.ok(anchor && second && candidate);
+  const checkClick = `[data-action=desktop-flow-graph][data-id="${anchor.flowId}"]`;
+  const source = row => `[data-graph-action=source][data-graph-value="${row.flowId}"]`;
+
+  await click(nav('flows'));
+  await click(checkClick);
+  await wait(state('连接未配置'));
+  await click(action('settings'));
+  const form = '#funds-graph-settings-form';
+  await wait(`Boolean(${select(form)})`);
+  await js(`(() => {
+    const form = ${select(form)};
+    for (const [key, value] of Object.entries(${JSON.stringify({ uri, user, database, password })})) form.elements[key].value = value;
+  })()`);
+  await click(action('test'));
+  await wait(`${select('#funds-graph-settings-feedback')}?.textContent.includes('连接成功')`);
+  await click(form + ' [type=submit]');
+  await wait(state('尚未同步'));
+  const stored = await fs.readFile(path.join(config.profile, 'graph-settings.json'), 'utf8');
+  const visibleSettings = await js('window.fundsiftDesktop.getGraphSettings()');
+  verify(visibleSettings.ok && visibleSettings.data.passwordSet && !stored.includes(password) &&
+    !JSON.stringify(visibleSettings).includes(password), 'Neo4j password is encrypted and omitted from preload settings');
+  await click(action('sync'));
+  await wait(`Boolean(${select(source(anchor))})`);
+  verify(await js(`Boolean(${select(source(candidate))}?.closest('.is-candidate')) && !${select(source(second))}`),
+    'first layer separates the lead and leaves the second layer collapsed');
+  await click(action('hops'));
+  await wait(`Boolean(${select(source(second))})`);
+  const filtered = await js(`window.fundsiftDesktop.queryGraph(${JSON.stringify(caseId)}, {
+    flowId: ${JSON.stringify(anchor.flowId)}, hops: 2, direction: 'incoming'
+  })`);
+  verify(filtered.ok && !filtered.data.edges.some(edge => edge.flowId === second.flowId), 'incoming mode excludes the outgoing second-layer edge');
+  verify(!(await js(`window.fundsiftDesktop.queryGraph(${JSON.stringify(otherId)}, { flowId: '1' })`)).ok,
+    'graph API refuses other-case query');
+  await click(source(second));
+  await wait(`${select('#modal-title')}?.textContent === '原始记录 · 只读'`);
+  verify(await js(`${select('.raw-evidence')}.textContent.includes('1000000000000000003')`), 'second-layer edge opens the archived original');
+  await click('#modal-root .modal-head [data-action=close-modal]');
+  await fs.writeFile(config.screenshot.replace('.png', '-graph.png'), (await window.webContents.capturePage()).toPNG());
+
+  const remove = await js(`window.fundsiftDesktop.setRecycleMaterials(${JSON.stringify(caseId)}, [${JSON.stringify(materialId)}], false)`);
+  assert.equal(remove.ok, true, remove.error?.message);
+  await click(action('status'));
+  await wait(state('需要更新'));
+  verify(await js(`!${select(source(second))}`), 'removing material invalidates previously published graph');
+  await click(action('clear'));
+  await wait(state('尚未同步'));
+  verify((await worker.request('queryGraphPage', caseId, {})).total === '6',
+    'clearing graph keeps the current SQLite ledger');
+  await click(action('sync'));
+  await wait(state('已同步'));
+  await click(nav('trash'));
+  await click('[data-action=desktop-empty-recycle]');
+  await wait(`${select('.desktop-recycle .empty-state h3')}?.textContent === '回收站为空'`);
+  verify((await js(`window.fundsiftDesktop.getGraphStatus(${JSON.stringify(caseId)})`)).data?.state === 'missing',
+    'permanent material cleanup removes the affected graph copy');
+}
+
 async function run({ app, window, worker, config, getState, saveSettings, setWorkspace }) {
   const checks = [];
   function verify(value, name) { assert.ok(value, name); checks.push(name); }
@@ -575,6 +654,7 @@ async function run({ app, window, worker, config, getState, saveSettings, setWor
     await worker.request('openCase', first.id);
   }
   if (config.analysis) await runAnalysisChecks({ window, config, getState, js, wait, verify });
+  if (config.graph) await runGraphChecks({ window, config, worker, getState, js, wait, verify });
   // Navigate back to the real workbench before capturing the shipped interface.
   await js('document.querySelector("[data-action=nav][data-route=home]")?.click()');
   const expectedName = config.phase === 'upgrade' ? '旧版合成验收案' : 'M0 合成验收案';

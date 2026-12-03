@@ -1,0 +1,102 @@
+.workspace-graph { min-width: 0; }
+
+#funds-graph {
+  width: 100%;
+  min-width: 0;
+  max-width: 1420px;
+  margin-inline: auto;
+  padding: 24px clamp(16px, 2.7vw, 36px) 30px;
+}
+
+.funds-graph-title,
+.funds-graph-status,
+.funds-graph-results-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+}
+
+.funds-graph-title { margin-bottom: 16px; }
+.funds-graph-title p { color: var(--ink-2); margin-top: 4px; overflow-wrap: anywhere; }
+.funds-graph-title p span { color: var(--muted); margin-left: 8px; font-size: 12px; }
+.funds-graph-status, .funds-graph-settings, .funds-graph-empty { padding: 16px 20px; }
+.funds-graph-status h2 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.funds-graph-status p, .funds-graph-settings p, .funds-graph-empty p, .funds-graph-results-head p { margin-top: 5px; color: var(--ink-2); line-height: 1.6; }
+.funds-graph-state { color: var(--ink-2); background: var(--canvas); border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 500; }
+.funds-graph-state.is-ready { color: #275a4e; background: var(--green-soft); }
+.funds-graph-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.funds-graph-actions label { color: var(--ink-2); font-size: 12px; }
+.funds-graph-actions [aria-expanded="true"] { border-color: var(--blue); color: var(--navy); background: var(--blue-soft); }
+.funds-graph-empty, .funds-graph-results { margin-top: 15px; }
+.funds-graph-empty .btn { margin-top: 11px; }
+.funds-graph-results-head { margin-bottom: 10px; }
+#funds-graph-results-title:focus-visible { outline: none; }
+.funds-graph-group { margin-bottom: 10px; }
+.funds-graph-group h3 { padding: 9px 14px; font-size: 13px; font-weight: 600; background: var(--sidebar); }
+.funds-graph-group > p { padding: 14px; }
+.funds-graph-group ul { list-style: none; margin: 0; padding: 0; }
+.funds-graph-transfer { padding: 11px 14px; border-top: 1px solid var(--line); }
+.funds-graph-transfer.is-candidate { --graph-route-color: #886020; }
+.funds-graph-relation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(112px, 1.15fr) minmax(0, 1fr);
+  gap: clamp(4px, 1.2vw, 15px);
+  align-items: center;
+  max-width: 840px;
+}
+.funds-graph-account {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 5px 8px;
+  text-align: center;
+  border: 1px solid var(--line-dark);
+  border-radius: var(--radius);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.funds-graph-account.is-focus { background: var(--blue-soft); border-color: #b7c8da; color: var(--navy); font-weight: 600; }
+.funds-graph-edge {
+  display: grid;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 6px;
+  gap: 2px;
+  text-align: center;
+  color: var(--graph-route-color, var(--navy));
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-size: 11px;
+}
+.funds-graph-edge:hover { background: var(--sidebar); border-color: var(--line-dark); }
+.funds-graph-edge strong { font-variant-numeric: tabular-nums; font-size: 13px; overflow-wrap: anywhere; }
+.funds-graph-arrow { position: relative; width: 100%; height: 0; border-top: 1px solid currentColor; }
+.is-candidate .funds-graph-arrow { border-top-style: dashed; }
+.funds-graph-arrow.is-directed::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -4px;
+  width: 6px;
+  height: 6px;
+  border-top: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+  transform: rotate(45deg);
+}
+.funds-graph-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 5px; color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.funds-graph-meta:empty, .funds-graph-status p:empty { display: none; }
+.funds-graph-kind { padding: 2px 6px; border-radius: 3px; background: var(--canvas); color: var(--ink-2); }
+.is-candidate .funds-graph-kind { background: var(--amber-soft); color: #79541e; }
+.funds-graph-foot { margin-top: 9px; color: var(--ink-2); font-size: 12px; line-height: 1.55; }
+.funds-graph-settings { max-width: 760px; }
+.funds-graph-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 13px 18px; margin-top: 14px; }
+.funds-graph-fields label { display: grid; align-content: start; gap: 5px; font-weight: 600; }
+.funds-graph-fields input { width: 100%; font-weight: 400; }
+.funds-graph-fields small { color: var(--ink-2); font-weight: 400; overflow-wrap: anywhere; }
+.funds-graph-settings .funds-graph-actions { margin-top: 12px; }
+.funds-graph-error { padding: 10px 12px; margin: 0 0 12px; border: 1px solid #edc7c0; border-radius: 5px; color: #86453d; background: var(--red-soft); }
+#funds-graph-settings-feedback { min-height: 20px; margin-top: 12px; }
+#funds-graph-settings-feedback.is-error { color: #86453d; }

@@ -28,6 +28,10 @@ function files(rows=[values()]){return {'[Content_Types].xml':'<Types xmlns="htt
   'xl/_rels/workbook.xml.rels':`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="r2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`,
   'xl/worksheets/sheet1.xml':sheet(HEADERS,rows),'xl/worksheets/sheet2.xml':sheet(ACCOUNT_HEADERS,[ACCOUNT_HEADERS.map((_,index)=>index===0?'1':index===5?'synthetic-account':'')])};}
 
+function createCcbFixture(filePath, rows) {
+  fs.writeFileSync(filePath, zip(files(rows)));
+}
+
 function createImportFixtures(directory){
   fs.mkdirSync(directory,{recursive:true});
   const alipayHeaders=require('../code/desktop/alipay-account.cjs').HEADERS;
@@ -39,7 +43,7 @@ function createImportFixtures(directory){
   const wx=Array(27).fill('');Object.assign(wx,{0:'synthetic-user',1:'wx-order-duplicate',3:'合成用户',4:'出',5:'快捷支付',6:'消费',7:'2026-02-28 12:34:56',8:'101',9:'0',10:'00000000000000000002',14:'synthetic-peer',15:'合成对手',24:'101',26:'原文\u202e保留'});
   const wx2=[...wx];wx2[6]='手续费';wx2[8]='1';wx2[24]='2';
   fs.writeFileSync(wechat,[wxHeaders,wx,wx2].map(row=>row.join('\t')).join('\r\n')+'\r\n');
-  fs.writeFileSync(ccb,zip(files([values(),values({0:'2',14:'-1.00',12:'消费退货'})])));
+  createCcbFixture(ccb, [values(),values({0:'2',14:'-1.00',12:'消费退货'})]);
   return [{formatKey:'alipay-account-17col-v1',filePath:alipay},{formatKey:'wechat-trades-27col-v1',filePath:wechat},{formatKey:'ccb-account-32col-v1',filePath:ccb}];
 }
 function createFailedImportFixture(directory) {
@@ -70,4 +74,4 @@ async function seedRuleOneForReimport(workspace, directory) {
   } finally { store.close(); }
 }
 if (require.main === module) seedRuleOneForReimport(...process.argv.slice(2)).catch(error => { console.error(error); process.exitCode = 1; });
-module.exports={createImportFixtures,createFailedImportFixture};
+module.exports={createImportFixtures,createFailedImportFixture,createCcbFixture};
