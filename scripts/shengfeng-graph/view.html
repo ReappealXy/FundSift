@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>资金回流查询 · 圣丰国际</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./view.css">
+  <script src="./view.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到回流查询</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="case-title">圣丰国际</span>
+      <span class="topbar-separator" aria-hidden="true"></span>
+      <span class="topbar-label">资金图谱</span>
+      <span id="connection" class="connection" role="status">读取图谱中</span>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="intro" aria-labelledby="page-title">
+      <h1 id="page-title">资金回流查询</h1>
+      <p>在全案中查找回流，或从一个账户、一笔付款开始逐笔追踪。</p>
+    </section>
+
+    <dl id="overview" class="overview" aria-label="图谱数据规模" hidden>
+      <div><dt>证据底账</dt><dd id="overview-source">—</dd></div>
+      <div><dt>可查询交易</dt><dd id="overview-transfers">—</dd></div>
+      <div><dt>账户</dt><dd id="overview-accounts">—</dd></div>
+      <div><dt>可查询待核交易</dt><dd id="overview-ambiguous">—</dd></div>
+    </dl>
+
+    <div class="workspace">
+      <aside class="filters panel" aria-labelledby="filter-title">
+        <h2 id="filter-title">查询条件</h2>
+        <form id="account-search">
+          <label for="account-term">查找起始账户</label>
+          <div class="inline-field">
+            <input id="account-term" name="q" type="search" placeholder="户名、银行或账号尾号" autocomplete="off" maxlength="100" required>
+            <button type="submit" class="secondary-button" id="lookup-button">查找</button>
+          </div>
+          <p id="account-feedback" role="status" class="field-feedback"></p>
+        </form>
+        <form id="query-form">
+          <label for="account-id">起始账户</label>
+          <select id="account-id" name="accountId">
+            <option value="">全案可查询交易</option>
+          </select>
+          <p id="anchor-note" class="anchor-note" hidden></p>
+          <button type="button" id="clear-anchor" class="text-button" hidden>清除起始付款</button>
+          <div class="two-fields">
+            <div>
+              <label for="max-hops">最多几笔</label>
+              <select id="max-hops" name="maxHops">
+                <option value="2">2 笔</option>
+                <option value="3">3 笔</option>
+                <option value="4" selected>4 笔</option>
+                <option value="5">5 笔</option>
+                <option value="6">6 笔</option>
+              </select>
+            </div>
+            <div>
+              <label for="days">最长间隔（天）</label>
+              <input id="days" name="days" type="number" min="1" max="365" step="1" value="30" required>
+            </div>
+          </div>
+          <label for="return-mode">回到哪里</label>
+          <select id="return-mode" name="returnMode" aria-describedby="return-help">
+            <option value="account">回到起始账户</option>
+            <option value="subject">回到同主体的另一个账户</option>
+          </select>
+          <p class="field-hint return-help" id="return-help">首笔付款的付款账户与最后一笔的收款账户相同。</p>
+          <label for="evidence-mode">交易范围</label>
+          <select id="evidence-mode" name="evidence" aria-describedby="evidence-help">
+            <option value="confirmed">已核清收付的记录</option>
+            <option value="all">也纳入可查询的待核记录</option>
+          </select>
+          <p class="field-hint" id="evidence-help">已核清收付的记录也可能只有单侧凭证。</p>
+          <button id="run-search" class="primary-button" type="submit">查找回流路径</button>
+          <p id="query-feedback" role="alert" class="field-feedback"></p>
+        </form>
+        <section id="topics" class="topics" aria-labelledby="topics-title" hidden>
+          <h3 id="topics-title">重点款项</h3>
+          <ul id="topic-list"></ul>
+        </section>
+      </aside>
+
+      <section id="results" class="results panel" aria-labelledby="result-title">
+        <div class="results-head">
+          <h2 id="result-title" tabindex="-1">回流路径</h2>
+          <p id="result-count" role="status"></p>
+        </div>
+        <p id="result-notice" class="search-notice" hidden></p>
+        <div id="empty-state" class="empty-state">
+          <div class="empty-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+          <h3 id="empty-title">查找案件回流路径</h3>
+          <p id="empty-message">查询后，按时间闭合的每条路径都可以逐笔查看。</p>
+        </div>
+        <div id="cycle-content" hidden>
+          <div class="result-controls">
+            <label for="cycle-list">查看路径</label>
+            <select id="cycle-list"></select>
+          </div>
+          <article id="cycle-detail" aria-label="所选回流路径"></article>
+        </div>
+      </section>
+    </div>
+    <footer class="case-footer">
+      <p>路径按现有流水关联。同一笔资金的归属与回流金额需结合凭证和账户余额逐笔核算。</p>
+      <p id="dataset-scope" hidden></p>
+    </footer>
+    <noscript><p>请启用 JavaScript 查看资金图谱。</p></noscript>
+  </main>
+</body>
+</html>
