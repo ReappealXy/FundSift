@@ -156,6 +156,7 @@
     const main = $('#main');
     const analysisRoute = Boolean(analysis && state.route === 'analysis');
     const graphRoute = Boolean(graph && state.route === 'graph');
+    if (!graphRoute && graphRoot?.isConnected) graph.unmount();
     main.classList.toggle('workspace-ledger',Boolean(ledgerRoute));
     main.classList.toggle('workspace-analysis', analysisRoute);
     main.classList.toggle('workspace-graph', graphRoute);

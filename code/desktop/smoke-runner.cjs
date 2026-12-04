@@ -240,16 +240,15 @@ async function runGraphChecks({ window, config, worker, getState, js, wait, veri
 
   await click(nav('flows'));
   await click(checkClick);
-  await wait(state('连接未配置'));
-  await click(action('settings'));
   const form = '#funds-graph-settings-form';
   await wait(`Boolean(${select(form)})`);
+  verify(await js(`!${select(form + ' details')}.open && ${select(form + ' [type=submit]')}.textContent === '连接'`),
+    'unconfigured graph opens the login form with advanced settings collapsed');
+  await click(form + ' summary');
   await js(`(() => {
     const form = ${select(form)};
     for (const [key, value] of Object.entries(${JSON.stringify({ uri, user, database, password })})) form.elements[key].value = value;
   })()`);
-  await click(action('test'));
-  await wait(`${select('#funds-graph-settings-feedback')}?.textContent.includes('连接成功')`);
   await click(form + ' [type=submit]');
   await wait(state('尚未同步'));
   const stored = await fs.readFile(path.join(config.profile, 'graph-settings.json'), 'utf8');

@@ -9,6 +9,7 @@
   let openSource;
   let settings;
   let settingsOpen = false;
+  let constellation;
 
   const escape = value => String(value ?? '').replace(/[&<>"']/g,
     character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
@@ -16,7 +17,9 @@
 
   async function call(method, ...params) {
     const result = await bridge[method](...params);
-    if (!result?.ok) throw new Error(result?.error?.message || '操作未完成，请重试。');
+    if (!result?.ok) {
+      throw Object.assign(new Error(result?.error?.message || '操作未完成，请重试。'), { code: result?.error?.code });
+    }
     return result.data;
   }
 
@@ -47,7 +50,7 @@
     const canClear = ['ready', 'stale'].includes(state) || (!!view.error && state !== 'unconfigured');
     return `<section class="panel funds-graph-status" aria-label="图谱同步状态">
       <div>
-        <h2>当前案件图谱 <span class="funds-graph-state${state === 'ready' && !view.error && !view.busy ? ' is-ready' : ''}">${label}</span></h2>
+        <h2><span class="funds-graph-state${state === 'ready' && !view.error && !view.busy ? ' is-ready' : ''}">${label}</span></h2>
         <p role="status">${detail}</p>
       </div>
       <div class="funds-graph-actions">
@@ -129,45 +132,64 @@
   }
 
   function settingsMarkup() {
-    if (!settings) return '<section class="panel funds-graph-empty" role="status"><h2>正在读取连接设置…</h2></section>';
+    if (!settings || settings.loading) return '<section class="panel funds-graph-empty" role="status"><h2>正在读取连接设置…</h2></section>';
     if (settings.error) return `<section class="panel funds-graph-empty"><p role="alert">${escape(settings.error)}</p>${button('settings', '重试')}</section>`;
     return `<section class="panel funds-graph-settings" aria-labelledby="funds-graph-settings-title">
-      <h2 id="funds-graph-settings-title">Neo4j 连接</h2>
-      <p>请在本机启动 Neo4j，再填写 Bolt 地址、用户名和密码。</p>
+      <h2 id="funds-graph-settings-title">连接 Neo4j</h2>
+      <p>连接后即可同步当前案件并查看资金关系。</p>
       <form id="funds-graph-settings-form">
         <div class="funds-graph-fields">
-          <label>连接地址<input class="text-input" name="uri" required spellcheck="false" autocomplete="off"
-            maxlength="180" value="${escape(settings.uri)}" aria-describedby="funds-graph-uri-help">
-            <small id="funds-graph-uri-help">示例 bolt://127.0.0.1:7687</small></label>
-          <label>数据库<input class="text-input" name="database" required spellcheck="false" autocomplete="off"
-            maxlength="64" value="${escape(settings.database)}"></label>
           <label>用户名<input class="text-input" name="user" required autocomplete="username" maxlength="128" value="${escape(settings.user)}"></label>
           <label>密码<input class="text-input" name="password" type="password" autocomplete="current-password" maxlength="1024"
-            ${settings.passwordSet ? 'placeholder="已保存，留空沿用"' : ''} aria-describedby="funds-graph-password-help">
-            <small id="funds-graph-password-help">${settings.passwordSet ? '修改连接地址或用户名时，请重新填写密码。' : '使用启动 Neo4j 时设置的密码。'}</small></label>
+            ${settings.passwordSet && !settings.loginError ? 'placeholder="已保存，留空沿用"' : 'required'}></label>
         </div>
-        <p id="funds-graph-settings-feedback" role="status" aria-live="polite"></p>
-        <div class="funds-graph-actions">
-          ${button('test', '测试连接')}
-          <button type="submit" class="btn primary">保存连接</button>
+        <details class="funds-graph-advanced">
+          <summary>高级设置</summary>
+          <div class="funds-graph-fields">
+            <label>连接地址<input class="text-input" name="uri" required spellcheck="false" autocomplete="off"
+              maxlength="180" value="${escape(settings.uri)}" aria-describedby="funds-graph-uri-help">
+              <small id="funds-graph-uri-help">示例 bolt://127.0.0.1:7687</small></label>
+            <label>数据库<input class="text-input" name="database" required spellcheck="false" autocomplete="off"
+              maxlength="64" value="${escape(settings.database)}"></label>
+          </div>
+        </details>
+        <div class="funds-graph-connect">
+          <button type="submit" class="btn primary">连接</button>
+          <p id="funds-graph-settings-feedback" class="${settings.loginError ? 'is-error' : ''}" role="status" aria-live="polite">${escape(settings.loginError)}</p>
         </div>
       </form>
     </section>`;
   }
 
   function render(focusSelector) {
+    unmount();
     if (!root?.isConnected) return;
     root.innerHTML = `<header class="funds-graph-title">
       <div><h1>资金图谱</h1>${view.caseId ? `<p>${escape(view.caseName)} <span>${escape(view.caseNumber)}</span></p>` : ''}</div>
+      <div class="funds-graph-actions">
+      ${!settingsOpen && view.flowId ? button('all', '返回全案图谱', { disabled: !!view.busy }) : ''}
       ${button(settingsOpen ? 'settings-back' : 'settings', settingsOpen ? '返回图谱' : '连接设置', {
         symbol: settingsOpen ? 'arrowLeft' : 'settings', disabled: !!view.busy && !settingsOpen
       })}
+      </div>
     </header>
     ${settingsOpen ? settingsMarkup() : `
       ${view.error ? `<p class="funds-graph-error" role="alert">${escape(view.error)}</p>` : ''}
-      ${view.caseId ? statusMarkup() + resultMarkup()
+      ${view.caseId ? statusMarkup() + (view.overview ? '<div id="funds-constellation"></div>' : '') + (view.flowId || !view.overview ? resultMarkup() : '')
         : '<section class="panel funds-graph-empty"><h2>请先打开案件</h2><p>打开案件后，可将当前流水同步到本机 Neo4j。</p><button type="button" class="btn" data-action="nav" data-route="home">前往案件工作台</button></section>'}
     `}`;
+    if (view.overview && !settingsOpen) {
+      const caseId = view.caseId;
+      const result = view.result;
+      constellation = window.FUNDS_CONSTELLATION.mount(root.querySelector('#funds-constellation'), view.overview, {
+        anchor: result?.center,
+        anchorNodes: result?.nodes,
+        findCycles: filters => call('queryGraphCycles', caseId, filters),
+        findNeighbors: bridge.queryGraphNeighbors ? filters => call('queryGraphNeighbors', caseId, filters) : undefined,
+        openSource: edge => openSource?.(caseId, edge),
+        money,
+      });
+    }
     if (focusSelector) root.querySelector(focusSelector)?.focus({ preventScroll: true });
   }
 
@@ -180,7 +202,9 @@
     current.busy = task;
     current.error = '';
     current.result = null;
+    current.overview = null;
     render();
+    let loginError;
     try {
       if (task === 'sync') {
         const status = await call('syncGraph', current.caseId);
@@ -209,58 +233,73 @@
           current.result = result;
         }
       }
+      if (current.status?.state === 'ready' && bridge.getGraphOverview && bridge.queryGraphCycles) {
+        const overview = await call('getGraphOverview', current.caseId);
+        if (!active()) return;
+        current.status = overview.status;
+        if (overview.status.state === 'ready') current.overview = overview;
+        else current.result = null;
+      }
     } catch (error) {
       if (!active()) return;
       current.error = error.message;
+      if (error.code === 'FS_GRAPH_AUTH') loginError = error.message;
       if (task === 'status') current.status = null;
     } finally {
       if (active()) {
         current.busy = '';
-        render(options.focus);
+        if (!settingsOpen && root.isConnected && (current.status?.state === 'unconfigured' || loginError)) {
+          void openSettings(loginError);
+        } else render(options.focus);
       }
     }
   }
 
-  async function openSettings() {
+  async function openSettings(loginError) {
+    const current = view;
+    const pending = { loading: true };
     settingsOpen = true;
-    settings = null;
+    settings = pending;
     render();
+    let loaded;
     try {
-      settings = await call('getGraphSettings');
+      loaded = { ...await call('getGraphSettings'), loginError };
     } catch (error) {
-      settings = { error: error.message };
+      loaded = { error: error.message };
     }
-    if (settingsOpen) render('[name="uri"]');
+    if (settingsOpen && view === current && settings === pending) {
+      settings = loaded;
+      render('[name="password"]');
+    }
   }
 
-  async function submitSettings(form, test) {
-    if (!form.reportValidity()) return;
+  async function submitSettings(form) {
+    if (form.getAttribute('aria-busy') === 'true' || !form.reportValidity()) return;
     const values = Object.fromEntries(new FormData(form));
     const feedback = form.querySelector('#funds-graph-settings-feedback');
     const controls = [...form.querySelectorAll('button,input'), root.querySelector('[data-graph-action="settings-back"]')];
+    form.setAttribute('aria-busy', 'true');
     controls.forEach(control => { control.disabled = true; });
     feedback.classList.remove('is-error');
-    feedback.textContent = test ? '正在测试连接…' : '正在保存连接…';
+    feedback.textContent = '正在连接…';
     try {
-      if (test) {
-        await call('testGraphConnection', values);
-        feedback.textContent = '连接成功。';
-      } else {
-        const saved = await call('saveGraphSettings', values);
-        if (!form.isConnected || !settingsOpen) return;
-        settings = saved;
-        settingsOpen = false;
-        view.status = null;
-        view.result = null;
-        if (view.caseId) await runCaseOperation('status', { focus: '[data-graph-action="status"]' });
-        else render('[data-graph-action="settings"]');
-      }
+      const saved = await call('saveGraphSettings', values);
+      if (!form.isConnected || !settingsOpen) return;
+      settings = saved;
+      settingsOpen = false;
+      view.status = null;
+      view.result = null;
+      view.overview = null;
+      if (view.caseId) await runCaseOperation('status', { focus: '[data-graph-action="sync"]:not(:disabled)' });
+      else render('[data-graph-action="settings"]');
     } catch (error) {
+      if (!form.isConnected) return;
       feedback.classList.add('is-error');
       feedback.textContent = error.message;
       feedback.setAttribute('tabindex', '-1');
       feedback.focus();
     } finally {
+      form.removeAttribute('aria-busy');
       controls.forEach(control => { control.disabled = false; });
     }
   }
@@ -272,10 +311,13 @@
     switch (graphAction) {
       case 'settings': void openSettings(); break;
       case 'settings-back': settingsOpen = false; render('[data-graph-action="settings"]'); break;
-      case 'test': void submitSettings(control.form, true); break;
       case 'status': void runCaseOperation('status', { focus: '[data-graph-action="status"]' }); break;
       case 'sync': void runCaseOperation('sync', { focus: '[data-graph-action="sync"]' }); break;
       case 'clear': void runCaseOperation('clear', { focus: '[data-graph-action="status"]' }); break;
+      case 'all':
+        view.flowId = null;
+        void runCaseOperation('status', { focus: '.constellation-stage' });
+        break;
       case 'hops':
         view.hops = view.hops === 1 ? 2 : 1;
         void runCaseOperation('query', { focus: '[data-graph-action="hops"]' });
@@ -295,8 +337,13 @@
       root.addEventListener('submit', event => {
         if (event.target.id !== 'funds-graph-settings-form') return;
         event.preventDefault();
-        void submitSettings(event.target, false);
+        void submitSettings(event.target);
       });
+      root.addEventListener('invalid', event => {
+        if (event.target.form?.id !== 'funds-graph-settings-form') return;
+        const advanced = event.target.closest('.funds-graph-advanced');
+        if (advanced) advanced.open = true;
+      }, true);
       root.addEventListener('change', event => {
         if (event.target.id !== 'funds-graph-direction') return;
         view.direction = event.target.value;
@@ -306,6 +353,7 @@
         if (event.target.form?.id !== 'funds-graph-settings-form') return;
         const feedback = root.querySelector('#funds-graph-settings-feedback');
         feedback.textContent = '';
+        feedback.classList.remove('is-error');
       });
     }
     openSource = onFlowSource;
@@ -327,5 +375,10 @@
     void runCaseOperation('query', { focus: '#funds-graph-results-title' });
   }
 
-  window.FUND_GRAPH = { mount, openFlow };
+  function unmount() {
+    constellation?.dispose();
+    constellation = null;
+  }
+
+  window.FUND_GRAPH = { mount, openFlow, unmount };
 }());

@@ -40,6 +40,12 @@ test('graph settings validate the complete loopback address before opening a dri
   const caseId = randomUUID();
   const params = { caseId, dataVersion: '0', flowId: '1' };
   assert.equal((await graph.query(params)).status.state, 'unconfigured');
+  assert.equal((await graph.overview(params)).status.state, 'unconfigured');
+  assert.equal((await graph.cycles(params)).status.state, 'unconfigured');
+  const neighborhoodParams = { ...params, accountKey: '1'.repeat(64) };
+  assert.equal((await graph.neighbors(neighborhoodParams)).status.state, 'unconfigured');
+  await assert.rejects(graph.neighbors({ ...params, accountKey: 'unknown' }), { code: 'FS_GRAPH_INPUT' });
+  await assert.rejects(graph.cycles({ ...params, accountKey: '0'.repeat(64) }), { code: 'FS_GRAPH_INPUT' });
   await graph.purge([caseId]);
   for (const uri of ['neo4j://localhost:7687','bolt://example.org','bolt://127.0.0.1@outside','bolt://127.0.0.1:99999','bolt://localhost?a=1']) {
     await assert.rejects(graph.test({ uri, user: 'neo4j', database: 'neo4j', password: secret }), { code: 'FS_GRAPH_CONFIG' });
@@ -52,6 +58,8 @@ test('graph settings validate the complete loopback address before opening a dri
   assert.deepEqual(await graph.test({ ...input, password: '' }), { connected: true });
   assert.equal(connected.at(-1).auth.credentials, secret);
   assert.equal((await graph.query(params)).status.state, 'missing');
+  assert.equal((await graph.overview(params)).status.state, 'missing');
+  assert.equal((await graph.neighbors(neighborhoodParams)).status.state, 'missing');
   await graph.purge([caseId]);
   assert.equal(connected.length, 2);
   assert.equal(sessionsClosed, 2);
@@ -119,6 +127,15 @@ test('isolated Neo4j sync publishes verified generations and direction-scoped pa
   assert.deepEqual((await query(2, 'incoming')).edges.map(edge => edge.flowId).sort(), ['1','3','4']);
   assert.deepEqual((await query(2, 'outgoing')).edges.map(edge => edge.flowId).sort(), ['1','2','7']);
   assert.equal((await query(2, 'both', '2')).edges.length, 0);
+  const overview = dataVersion => graph.overview({ caseId, dataVersion });
+  const network = await overview('1');
+  assert.equal(network.totalNodes, 7);
+  assert.equal(network.totalEdges, 5);
+  assert.equal(network.totalTransfers, 5);
+  assert.deepEqual(network.edges.map(edge => edge.flowId).sort(), ['1','2','3','4','6']);
+  assert.equal(network.edges.find(edge => edge.flowId === '3').amount, '9223372036854775807');
+  assert.equal(network.truncated, false);
+  assert.equal((await overview('2')).status.state, 'stale');
   await assert.rejects(sync(caseId, '2', rows.slice(0, 2), '3'), { code: 'FS_GRAPH_STALE' });
   assert.equal((await query(1, 'both')).status.count, rows.length);
   await sync(caseId, '2', rows.slice(0, 2));
@@ -129,8 +146,57 @@ test('isolated Neo4j sync publishes verified generations and direction-scoped pa
   assert.equal(dense.truncated, true);
   assert.equal(dense.edges.length, 60);
   assert.equal(dense.edges.find(edge => edge.flowId === '2')?.level, 2);
+  const encoded = letter => letter.repeat(64);
+  const cycleRows = [
+    { ...row(12, encoded('a'), encoded('b')), time: '2026-11-25 09:30:00' },
+    { ...row(13, encoded('a'), encoded('b')), time: '2026-11-25 09:30:01' },
+    { ...row(14, encoded('b'), encoded('c')), time: '2026-11-25 09:30:02' },
+    { ...row(15, encoded('c'), encoded('a')), time: '2026-11-25 09:30:03' },
+    { ...row(16, encoded('b'), encoded('a')), time: '2026-11-25 09:30:01' },
+    { ...row(17, encoded('c'), encoded('b'), '出', 'candidate'), time: '2026-11-25 09:30:03' },
+  ];
+  await sync(caseId, '4', cycleRows);
+  const aggregate = await overview('4');
+  assert.equal(aggregate.totalEdges, 4);
+  assert.equal(aggregate.totalNodes, 3);
+  assert.equal(aggregate.totalTransfers, 5);
+  const pair = aggregate.edges.find(edge => edge.from === encoded('a') && edge.to === encoded('b'));
+  assert.deepEqual([pair.flowId, pair.count, pair.sourceLoc, pair.time], ['13', 2, '13', '2026-11-25 09:30:01']);
+  const neighbors = (accountKey, dataVersion = '4') => graph.neighbors({ caseId, dataVersion, accountKey });
+  const nearby = await neighbors(encoded('b'));
+  assert.equal(nearby.accountKey, encoded('b'));
+  assert.equal(nearby.status.state, 'ready');
+  assert.deepEqual([nearby.totalNodes, nearby.totalEdges, nearby.totalTransfers], [3, 3, 4]);
+  assert.deepEqual(nearby.edges.map(edge => edge.flowId).sort(), ['13', '14', '16']);
+  assert.deepEqual(nearby.edges.find(edge => edge.flowId === '13'), pair);
+  assert.equal((await neighbors(encoded('b'), '3')).status.state, 'stale');
+  assert.deepEqual((await neighbors(encoded('f'))).nodes, []);
+  const cycles = options => graph.cycles({ caseId, dataVersion: '4', ...options });
+  const anchored = await cycles({ flowId: '13' });
+  assert.deepEqual(anchored.cycles.map(cycle => cycle.steps.map(step => step.flowId)), [['13','14','15']]);
+  assert.deepEqual(anchored.cycles[0].steps.map(step => step.sourceLoc), ['13','14','15']);
+  assert.equal(anchored.cycles[0].maximumSpanMs, 2999);
+  assert.equal(anchored.nodes.length, 3);
+  assert.equal((await cycles({ accountKey: encoded('a') })).cycles.length, 3);
+  assert.equal((await cycles({ flowId: '17' })).anchorAvailable, false);
+  assert.equal((await cycles({ limit: 1 })).truncated, true);
+
+  const accountAt = index => index.toString(16).padStart(64, '0');
+  const broadNetwork = Array.from({ length: 780 }, (_, index) => row(300 + index, accountAt(0), accountAt(index + 1)));
+  await sync(caseId, '5', broadNetwork);
+  const bounded = await overview('5');
+  assert.equal(bounded.truncated, true);
+  assert.deepEqual([bounded.totalNodes, bounded.totalEdges, bounded.nodes.length], [781, 780, 750]);
+  const shown = new Set(bounded.nodes.map(node => node.key));
+  assert.ok(bounded.edges.every(edge => shown.has(edge.from) && shown.has(edge.to)));
+  const focused = await neighbors(accountAt(0), '5');
+  assert.deepEqual([focused.totalNodes, focused.totalEdges, focused.totalTransfers], [781, 780, 780]);
+  assert.equal(focused.truncated, false);
+  assert.ok(focused.edges.some(edge => !shown.has(edge.to)));
   await graph.purge([caseId]);
   assert.equal((await graph.status({ caseId, dataVersion: '3' })).state, 'missing');
+  assert.equal((await overview('4')).status.state, 'missing');
   assert.equal((await graph.status({ caseId: second, dataVersion: '1' })).count, 1);
+  assert.equal((await graph.overview({ caseId: second, dataVersion: '1' })).totalEdges, 1);
   await graph.purge([caseId]);
 });

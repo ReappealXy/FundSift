@@ -4,15 +4,33 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const neo4j = require('neo4j-driver');
+const { createCycleSearch, clockInterval } = require('./graph-cycle-search.cjs');
+const { ensureLocalNeo4j } = require('./local-runtime.cjs');
 
 const defaults = Object.freeze({ uri: 'bolt://127.0.0.1:7687', user: 'neo4j', database: 'neo4j' });
 const UUID = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const VERSION = /^(?:0|[1-9]\d{0,18})(?![\s\S])/u;
 const FLOW_ID = /^[1-9]\d{0,18}(?![\s\S])/u;
+const ACCOUNT_KEY = /^[a-f0-9]{64}$/u;
 const PAGE_SIZE = 500;
 const EDGE_LIMIT = 60;
+const OVERVIEW_NODES = 750;
+const OVERVIEW_EDGES = 2500;
+const OVERVIEW_POOL = 10000;
+const CYCLE_TRANSFERS = 100000;
 const DELETE_BATCH = 1000;
 const TX_OPTIONS = { timeout: 30000 };
+
+const TRANSFER_MATCH = `MATCH (payer:FundSiftAccount {scope: $scope, generation: $generation})
+  -[e:FUNDSIFT_FLOW {scope: $scope, generation: $generation, kind: 'transfer'}]->
+  (payee:FundSiftAccount {scope: $scope, generation: $generation})
+  WHERE payer.certain = true AND payee.certain = true AND payer <> payee`;
+
+const GROUP_TRANSFERS = `WITH payer, payee, count(e) AS transferCount, min(e.time) AS firstTime,
+  max([e.time, e.flowId, e.amount, e.currency, e.platform, e.sourceLoc, e.sourceSha256, e.focus]) AS recent
+  ORDER BY transferCount DESC, recent[0] DESC, payer.accountKey, payee.accountKey`;
+const RETURN_TRANSFER_PAIRS = `RETURN payer.accountKey AS from, payer.displayLabel AS fromLabel,
+  payee.accountKey AS to, payee.displayLabel AS toLabel, transferCount, firstTime, recent`;
 
 const CYPHER = {
   ensureKey: 'CREATE CONSTRAINT fundsift_v1_account_key IF NOT EXISTS FOR (n:FundSiftAccount) REQUIRE n.key IS UNIQUE',
@@ -64,6 +82,38 @@ const CYPHER = {
       LIMIT $limit
     }
     RETURN e, startNode(e) AS payer, endNode(e) AS payee`,
+  overviewTotals: `${TRANSFER_MATCH}
+    WITH payer, payee, count(e) AS transfers
+    RETURN count(*) AS totalEdges, sum(transfers) AS totalTransfers`,
+  overviewAccounts: `MATCH (n:FundSiftAccount {scope: $scope, generation: $generation, certain: true})
+    WHERE EXISTS {
+      MATCH (n)-[:FUNDSIFT_FLOW {scope: $scope, generation: $generation, kind: 'transfer'}]-
+        (other:FundSiftAccount {scope: $scope, generation: $generation, certain: true})
+      WHERE n <> other
+    }
+    RETURN count(n) AS totalNodes`,
+  overview: `${TRANSFER_MATCH}
+    ${GROUP_TRANSFERS}
+    LIMIT $limit
+    ${RETURN_TRANSFER_PAIRS}`,
+  neighbors: `MATCH (account:FundSiftAccount {key: $key, scope: $scope, generation: $generation, certain: true})
+    -[e:FUNDSIFT_FLOW {scope: $scope, generation: $generation, kind: 'transfer'}]-
+    (other:FundSiftAccount {scope: $scope, generation: $generation, certain: true})
+    WHERE account <> other
+    WITH startNode(e) AS payer, endNode(e) AS payee, e
+    ${GROUP_TRANSFERS}
+    ${RETURN_TRANSFER_PAIRS}`,
+  account: `MATCH (account:FundSiftAccount {key: $key, scope: $scope, generation: $generation})
+    RETURN account.displayLabel AS label, account.certain AS certain`,
+  cycles: `${TRANSFER_MATCH}
+    AND ($firstDate IS NULL OR e.time >= $firstDate)
+    AND ($lastDate IS NULL OR e.time < $lastDate)
+    RETURN payer.accountKey AS from, payer.displayLabel AS fromLabel,
+      payee.accountKey AS to, payee.displayLabel AS toLabel,
+      e.flowId AS flowId, e.focus AS focus, e.time AS time, e.amount AS amount, e.currency AS currency,
+      e.platform AS platform, e.sourceLoc AS sourceLoc, e.sourceSha256 AS sourceSha256, e.direction AS direction
+    ORDER BY CASE WHEN e.flowId = $anchorId THEN 0 WHEN payer.accountKey = $accountKey THEN 1 ELSE 2 END, time DESC, flowId DESC
+    LIMIT $limit`,
 };
 
 function fail(code, message) {
@@ -128,6 +178,78 @@ function graphRow(record, level, nodes) {
   };
 }
 
+function overviewNode(key, label, latestDate, certain = true) {
+  // Stored generations already encode the platform and optional tail in the
+  // masked account label, so older synchronized cases can open immediately.
+  const bank = /^(.+?)账户 · /u.exec(label)?.[1] ?? '';
+  const tail = /(?:^| · )尾号 (\d{4}) · /u.exec(label)?.[1] ?? '';
+  return { key, label, certain, bank, tail, latestDate };
+}
+
+function summaryNetwork(records, bounded = true) {
+  const accounts = new Map();
+  const peers = new Map();
+  const pairs = records.map(record => {
+    const from = record.get('from');
+    const to = record.get('to');
+    const [time, flowId, amount, currency, platform, sourceLoc, sourceSha256, focus] = record.get('recent');
+    for (const [key, other, label] of [[from, to, record.get('fromLabel')], [to, from, record.get('toLabel')]]) {
+      if (bounded) {
+        if (!peers.has(key)) peers.set(key, new Set());
+        peers.get(key).add(other);
+      }
+      accounts.set(key, label);
+    }
+    return {
+      from, to, count: Number(record.get('transferCount')),
+      firstDate: record.get('firstTime')?.slice(0, 10) ?? null, latestDate: time?.slice(0, 10) ?? null,
+      flowId, time, amount, currency, platform, sourceLoc, sourceSha256, focus, kind: 'transfer',
+    };
+  });
+  // Keep intersecting paths visible at high density. Within each group the
+  // query's frequency, time and account order stays deterministic.
+  if (bounded) {
+    const core = edge => peers.get(edge.from).size > 1 && peers.get(edge.to).size > 1;
+    pairs.sort((left, right) => Number(core(right)) - Number(core(left)));
+  }
+  const nodes = new Map();
+  const edges = [];
+  let firstDate = null;
+  let lastDate = null;
+  for (const edge of pairs) {
+    const missing = Number(!nodes.has(edge.from)) + Number(!nodes.has(edge.to));
+    if (bounded && nodes.size + missing > OVERVIEW_NODES) continue;
+    for (const key of [edge.from, edge.to]) {
+      const node = nodes.get(key);
+      if (!node || (edge.latestDate ?? '') > (node.latestDate ?? '')) {
+        nodes.set(key, overviewNode(key, accounts.get(key), edge.latestDate));
+      }
+    }
+    edges.push(edge);
+    if (edge.firstDate && (!firstDate || edge.firstDate < firstDate)) firstDate = edge.firstDate;
+    if (edge.latestDate && (!lastDate || edge.latestDate > lastDate)) lastDate = edge.latestDate;
+    if (bounded && edges.length === OVERVIEW_EDGES) break;
+  }
+  return { nodes: [...nodes.values()], edges, firstDate, lastDate };
+}
+
+function cycleWindow(time, days) {
+  const interval = clockInterval(time);
+  if (!interval) return null;
+  const date = new Date(interval.start + 8 * 60 * 60 * 1000);
+  const firstDate = date.toISOString().slice(0, 10);
+  date.setUTCDate(date.getUTCDate() + days + 1);
+  return { firstDate, lastDate: date.toISOString().slice(0, 10) };
+}
+
+function cycleTransfer(record) {
+  const keys = ['from', 'to', 'flowId', 'focus', 'time', 'amount', 'currency', 'platform', 'sourceLoc', 'sourceSha256', 'direction'];
+  const step = Object.fromEntries(keys.map(key => [key, record.get(key)]));
+  const from = overviewNode(step.from, record.get('fromLabel'), null);
+  const to = overviewNode(step.to, record.get('toLabel'), null);
+  return { id: step.flowId, fromNode: from, toNode: to, timeStart: step.time, amountMinor: step.amount, ...step, kind: 'transfer' };
+}
+
 function boltError(error) {
   const code = typeof error?.code === 'string' ? error.code : '';
   if (code.startsWith('FS_')) throw error;
@@ -143,7 +265,8 @@ function boltError(error) {
   fail('OPERATION', 'Neo4j 操作失败，请检查本机服务和数据库配置后重试。');
 }
 
-function createGraphService({ directory, safeStorage, driverFactory = neo4j.driver }) {
+function createGraphService({ directory, safeStorage, driverFactory = neo4j.driver,
+  prepareConnection = driverFactory === neo4j.driver ? ensureLocalNeo4j : null }) {
   const configPath = path.join(directory, 'graph-settings.json');
 
   function readProfile() {
@@ -193,7 +316,9 @@ function createGraphService({ directory, safeStorage, driverFactory = neo4j.driv
     let driver;
     let session;
     try {
-      driver = driverFactory(profile.uri, neo4j.auth.basic(profile.user, password ?? decrypt(profile)), {
+      const auth = neo4j.auth.basic(profile.user, password ?? decrypt(profile));
+      await prepareConnection?.(profile);
+      driver = driverFactory(profile.uri, auth, {
         connectionTimeout: 5000, connectionAcquisitionTimeout: 8000, maxTransactionRetryTime: 10000,
         maxConnectionPoolSize: 3,
       });
@@ -226,6 +351,25 @@ function createGraphService({ directory, safeStorage, driverFactory = neo4j.driv
   async function connectTest(config) {
     await connect(config, session => session.executeRead(tx => tx.run('RETURN 1 AS ready'), TX_OPTIONS), config.password);
     return { connected: true };
+  }
+
+  async function readPublished(caseId, dataVersion, empty, read) {
+    checkContext(caseId, dataVersion);
+    const profile = readProfile();
+    const missing = graphStatus(null, dataVersion);
+    if (!profile) return { ...empty, status: { ...missing, state: 'unconfigured' } };
+    if (!profile.indexedCases.includes(caseId)) return { ...empty, status: missing };
+    const scope = scopeKey(profile, caseId);
+    return connect(profile, session => session.executeRead(async tx => {
+      const snapshot = (await tx.run(CYPHER.status, { scope })).records[0];
+      const status = graphStatus(snapshot, dataVersion);
+      if (status.state !== 'ready') return { ...empty, status };
+      const generation = snapshot.get('generation');
+      const result = await read(tx, { scope, generation });
+      const current = (await tx.run(CYPHER.status, { scope })).records[0];
+      if (current?.get('generation') !== generation) fail('STALE', '查询期间案件图谱已变化，请刷新后重试。');
+      return { ...result, status };
+    }, TX_OPTIONS));
   }
 
   return {
@@ -262,6 +406,83 @@ function createGraphService({ directory, safeStorage, driverFactory = neo4j.driv
       if (!profile) return { ...empty, state: 'unconfigured' };
       if (!profile.indexedCases.includes(caseId)) return empty;
       return connect(profile, async session => graphStatus(await getGraph(session, scopeKey(profile, caseId)), dataVersion));
+    },
+
+    async overview({ caseId, dataVersion }) {
+      const empty = { nodes: [], edges: [], totalNodes: 0, totalEdges: 0, totalTransfers: 0,
+        firstDate: null, lastDate: null, truncated: false };
+      return readPublished(caseId, dataVersion, empty, async (tx, params) => {
+        const totals = (await tx.run(CYPHER.overviewTotals, params)).records[0];
+        const accounts = (await tx.run(CYPHER.overviewAccounts, params)).records[0];
+        const totalNodes = Number(accounts.get('totalNodes'));
+        const totalEdges = Number(totals.get('totalEdges'));
+        const totalTransfers = Number(totals.get('totalTransfers'));
+        const result = await tx.run(CYPHER.overview, { ...params, limit: neo4j.int(OVERVIEW_POOL) });
+        const network = summaryNetwork(result.records);
+        return { ...network, totalNodes, totalEdges, totalTransfers, truncated: network.edges.length < totalEdges };
+      });
+    },
+
+    async neighbors({ caseId, dataVersion, accountKey }) {
+      if (typeof accountKey !== 'string' || !ACCOUNT_KEY.test(accountKey)) {
+        fail('INPUT', '请选择有效的账户。');
+      }
+      const empty = { accountKey, nodes: [], edges: [], totalNodes: 0, totalEdges: 0, totalTransfers: 0,
+        firstDate: null, lastDate: null, truncated: false };
+      return readPublished(caseId, dataVersion, empty, async (tx, params) => {
+        const query = { ...params, key: nodeKey(params.scope, params.generation, accountKey) };
+        const { records } = await tx.run(CYPHER.neighbors, query);
+        const network = summaryNetwork(records, false);
+        if (!network.nodes.length) {
+          const account = (await tx.run(CYPHER.account, query)).records[0];
+          if (account) network.nodes.push(overviewNode(accountKey, account.get('label'), null, account.get('certain')));
+        }
+        return { ...empty, ...network, totalNodes: network.nodes.length, totalEdges: network.edges.length,
+          totalTransfers: network.edges.reduce((total, edge) => total + edge.count, 0) };
+      });
+    },
+
+    async cycles({ caseId, dataVersion, accountKey, flowId, maxHops = 4, days = 30, limit = 20 }) {
+      if (accountKey !== undefined && (typeof accountKey !== 'string' || !ACCOUNT_KEY.test(accountKey)) ||
+          flowId !== undefined && (typeof flowId !== 'string' || !FLOW_ID.test(flowId)) ||
+          accountKey !== undefined && flowId !== undefined ||
+          !Number.isSafeInteger(maxHops) || maxHops < 2 || maxHops > 6 ||
+          !Number.isSafeInteger(days) || days < 1 || days > 365 ||
+          !Number.isSafeInteger(limit) || limit < 1 || limit > 50) {
+        fail('INPUT', '请选择有效的起点、交易笔数及时间范围。');
+      }
+      const empty = { nodes: [], cycles: [], truncated: false, reason: null, examined: 0, anchorAvailable: flowId === undefined };
+      return readPublished(caseId, dataVersion, empty, async (tx, params) => {
+        let range = { firstDate: null, lastDate: null };
+        let payerKey = accountKey ?? null;
+        if (flowId !== undefined) {
+          const center = (await tx.run(CYPHER.center, { ...params, flowId })).records[0];
+          const entry = center?.get('e')?.properties;
+          if (entry?.kind !== 'transfer') return empty;
+          range = cycleWindow(entry.time, days);
+          if (!range) return empty;
+          payerKey = center.get('payer').properties.accountKey;
+        }
+        const result = await tx.run(CYPHER.cycles, {
+          ...params, ...range, accountKey: payerKey, anchorId: flowId ?? null, limit: neo4j.int(CYCLE_TRANSFERS + 1),
+        });
+        const scannedLimit = result.records.length > CYCLE_TRANSFERS;
+        const transfers = result.records.slice(0, CYCLE_TRANSFERS).map(cycleTransfer);
+        const found = createCycleSearch(transfers).find({
+          startAccount: accountKey, startTransfer: flowId, maxHops, maxDays: days, limit,
+        });
+        const nodes = new Map();
+        const cycles = found.cycles.map(({ transfers: steps, ...cycle }) => ({
+          ...cycle,
+          steps: steps.map(({ id, fromNode, toNode, timeStart, amountMinor, ...step }) => {
+            nodes.set(fromNode.key, fromNode);
+            nodes.set(toNode.key, toNode);
+            return step;
+          }),
+        }));
+        return { ...found, cycles, nodes: [...nodes.values()], truncated: found.truncated || scannedLimit,
+          reason: found.reason ?? (scannedLimit ? 'data-limit' : null) };
+      });
     },
 
     async sync({ caseId, dataVersion, readPage, readVersion, onProgress }) {

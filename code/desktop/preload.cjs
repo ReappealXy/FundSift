@@ -47,6 +47,9 @@ contextBridge.exposeInMainWorld('fundsiftDesktop', Object.freeze({
   syncGraph: caseId => ipcRenderer.invoke('fundsift:graph-sync', caseId),
   clearGraph: caseId => ipcRenderer.invoke('fundsift:graph-clear', caseId),
   queryGraph: (caseId, options) => ipcRenderer.invoke('fundsift:graph-query', caseId, options),
+  getGraphOverview: caseId => ipcRenderer.invoke('fundsift:graph-overview', caseId),
+  queryGraphNeighbors: (caseId, options) => ipcRenderer.invoke('fundsift:graph-neighbors', caseId, options),
+  queryGraphCycles: (caseId, options) => ipcRenderer.invoke('fundsift:graph-cycles', caseId, options),
   readFlowSource: (caseId, options) => ipcRenderer.invoke('fundsift:read-flow-source', caseId, options),
   getReview: (caseId, flowId) => ipcRenderer.invoke('fundsift:get-review', caseId, flowId),
   saveReview: (caseId, payload) => ipcRenderer.invoke('fundsift:save-review', caseId, payload),
@@ -77,7 +80,7 @@ contextBridge.exposeInMainWorld('fundsiftDesktop', Object.freeze({
     const operations = new Set(['get-state', 'list-cases', 'choose-workspace', 'create-case', 'open-case', 'choose-import',
       'choose-batch-import', 'drop-batch-import', 'run-batch-import', 'cancel-batch-import', 'retry-import', 'reimport-material',
       'list-materials', 'query-flows', 'read-flow-source', 'query-relations', 'export-workpaper', 'get-review', 'save-review', 'list-review-history',
-      'graph-settings', 'graph-test', 'graph-save', 'graph-status', 'graph-sync', 'graph-clear', 'graph-query',
+      'graph-settings', 'graph-test', 'graph-save', 'graph-status', 'graph-sync', 'graph-clear', 'graph-query', 'graph-overview', 'graph-neighbors', 'graph-cycles',
       'list-removed-cases', 'remove-case', 'restore-case', 'list-removed-materials', 'remove-material', 'restore-material',
       'list-recycle-bin', 'set-recycle-cases', 'set-recycle-materials', 'empty-recycle-bin']);
     const listener = (_event, value) => {

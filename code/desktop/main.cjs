@@ -341,6 +341,21 @@ async function start() {
     depth: options?.hops,
     direction: options?.direction,
   }));
+  register('graph-overview', async caseId => graph.overview({ caseId, dataVersion: await graphVersion(caseId) }));
+  register('graph-neighbors', async (caseId, options) => graph.neighbors({
+    caseId,
+    dataVersion: await graphVersion(caseId),
+    accountKey: options?.accountKey,
+  }));
+  register('graph-cycles', async (caseId, options) => graph.cycles({
+    caseId,
+    dataVersion: await graphVersion(caseId),
+    accountKey: options?.accountKey,
+    flowId: options?.flowId,
+    maxHops: options?.maxHops,
+    days: options?.days,
+    limit: options?.limit,
+  }));
   register('list-materials', async caseId => { requireCurrentCase(caseId); return worker.request('listMaterials', caseId); });
   register('list-removed-materials', caseId => { requireCurrentCase(caseId); return worker.request('listRemovedMaterials', caseId); });
   register('remove-material', (caseId, sourceFileId) => { requireCurrentCase(caseId); return worker.request('removeMaterial', caseId, sourceFileId); });
