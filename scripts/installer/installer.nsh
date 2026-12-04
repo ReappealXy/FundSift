@@ -1,3 +1,9 @@
+!ifndef BUILD_UNINSTALLER
+  # The interactive finish page creates the desktop link after the user chooses.
+  # Keep electron-builder's removal of the link in the uninstaller.
+  !define DO_NOT_CREATE_DESKTOP_SHORTCUT
+!endif
+
 !macro customWelcomePage
   !define MUI_WELCOMEPAGE_TITLE "欢迎安装东启勘流"
   !define MUI_WELCOMEPAGE_TEXT "${APP_DESCRIPTION}$\r$\n$\r$\n开发单位  ${COMPANY_NAME}"
@@ -46,22 +52,46 @@
 !macroend
 
 !macro customFinishPage
-  Function FundSiftFinish
+  Function FundSiftStartApp
     ClearErrors
     Exec '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
     IfErrors 0 +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "东启勘流安装完成，请从开始菜单打开。"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "东启勘流安装完成，请从开始菜单打开。" /SD IDOK
   FunctionEnd
 
-  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE FundSiftFinish
+  Function FundSiftCreateDesktopShortcut
+    ${IfNot} ${FileExists} "$newDesktopLink"
+      ClearErrors
+      CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+      ${If} ${Errors}
+        MessageBox MB_OK|MB_ICONEXCLAMATION "桌面快捷方式创建失败，可从开始菜单打开东启勘流。" /SD IDOK
+      ${Else}
+        WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+        System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+      ${EndIf}
+    ${EndIf}
+  FunctionEnd
+
   !define MUI_FINISHPAGE_TITLE "东启勘流安装完成"
-  !define MUI_FINISHPAGE_TEXT "点击完成以启动东启勘流。"
+  !define MUI_FINISHPAGE_TEXT "选择要执行的操作，然后点击完成。"
+  !define MUI_FINISHPAGE_RUN
+  !define MUI_FINISHPAGE_RUN_TEXT "创建桌面快捷方式"
+  !define MUI_FINISHPAGE_RUN_FUNCTION FundSiftCreateDesktopShortcut
+  !define MUI_FINISHPAGE_SHOWREADME
+  !define MUI_FINISHPAGE_SHOWREADME_TEXT "立即启动东启勘流"
+  !define MUI_FINISHPAGE_SHOWREADME_FUNCTION FundSiftStartApp
   !insertmacro MUI_PAGE_FINISH
 !macroend
 
 !macro customInstall
   ${If} ${Silent}
-    Call FundSiftFinish
+    ${IfNot} ${isNoDesktopShortcut}
+    ${AndIf} $keepShortcuts == "false"
+      Call FundSiftCreateDesktopShortcut
+    ${EndIf}
+    ${IfNot} ${isForceRun}
+      Call FundSiftStartApp
+    ${EndIf}
   ${EndIf}
 !macroend
 

@@ -23,13 +23,18 @@
     return button;
   }
 
+  function accountSeed(key) {
+    let seed = 0;
+    for (const character of key) seed = (Math.imul(31, seed) + character.charCodeAt(0)) | 0;
+    return seed;
+  }
+
   function arrange(nodes) {
     const ordered = [...nodes].sort((a, b) => (a.latestDate || '').localeCompare(b.latestDate || '') || a.key.localeCompare(b.key));
     const spread = ordered.length <= 12;
     const radius = Math.sqrt(ordered.length) * 30;
     return ordered.map((node, index) => {
-      let seed = 0;
-      for (const character of node.key) seed = (Math.imul(31, seed) + character.charCodeAt(0)) | 0;
+      const seed = accountSeed(node.key);
       const angle = index / ordered.length * Math.PI * 2 + (spread ? 0 : seed % 100 / 200) + Math.PI * .76;
       const ring = spread ? 1 : .30 + .70 * (Math.abs(seed) % 1000) / 1000;
       return { ...node, x: Math.cos(angle) * ring + (spread ? 0 : (seed % 200 - 100) * .5 / radius),
@@ -79,6 +84,7 @@
       left: Math.min(bounds.left, node.x), right: Math.max(bounds.right, node.x),
       top: Math.min(bounds.top, node.y), bottom: Math.max(bounds.bottom, node.y),
     }), { left: 0, right: 0, top: 0, bottom: 0 });
+    const origin = { x: (extent.right + extent.left) / 2, y: (extent.top + extent.bottom) / 2 };
 
     root.innerHTML = `
       <div class="constellation-toolbar">
@@ -136,6 +142,7 @@
       hops.append(option);
     }
     const legend = $('.constellation-legend');
+    const caption = $('.constellation-caption');
     const hasDates = Boolean(overview.firstDate && overview.lastDate);
     if (hasDates) {
       legend.hidden = false;
@@ -149,6 +156,7 @@
     function updateLegend() {
       legend.hidden = !hasDates || Boolean(focused);
       $('.constellation-direction-legend').hidden = !focused;
+      caption.lastElementChild.textContent = focused ? '滚轮缩放 · 拖拽平移 · Esc 退出聚焦' : '滚轮缩放 · 拖拽平移 · 悬停看关系';
     }
 
     function status(text) {
@@ -176,18 +184,23 @@
     }
 
     function drawNetwork(centerX, centerY, zoom) {
-      coordinates = new Map(nodes.map(node => [node.key, {
-        x: centerX + (node.x - (extent.right + extent.left) / 2) * zoom,
-        y: centerY + (node.y - (extent.top + extent.bottom) / 2) * zoom,
-      }]));
+      const project = point => ({ x: centerX + (point.x - origin.x) * zoom, y: centerY + (point.y - origin.y) * zoom });
+      coordinates = new Map(nodes.map(node => [node.key, project(node)]));
+      if (focused) {
+        for (const [key, point] of focused.positions) {
+          if (!coordinates.has(key)) coordinates.set(key, project(point));
+        }
+      }
       const focus = cycleIndex < 0 && !focused ? hovered : null;
       const adjacent = new Set((relationships.get(focus) || []).flatMap(edge => [edge.from, edge.to]));
       for (const edge of edges) {
+        if (focused && (edge.from === focused.key || edge.to === focused.key)) continue;
         const related = focus === edge.from || focus === edge.to;
         arc(coordinates.get(edge.from), coordinates.get(edge.to), .07, related ? '#2f7ac1a0'
           : focused || cycleIndex >= 0 || focus ? '#77abc618' : `rgba(61,157,182,${Math.min(.24, .10 + Math.log1p(edge.count) * .025)})`, related ? 1.25 : .65);
       }
       for (const node of nodes) {
+        if (focused?.positions.has(node.key)) continue;
         const point = coordinates.get(node.key);
         const color = colors.get(node.key);
         const radius = nodes.length <= 12 ? (node.key === focus ? 7 : 5) : Math.min(3.2, 1.25 + Math.log1p(relationships.get(node.key).length) * .37);
@@ -195,6 +208,7 @@
         circle(point, radius + 2, `rgba(${color},${strong ? .16 : .05})`);
         circle(point, radius, node.key === focus ? '#155dc7' : `rgba(${color},${strong ? .90 : .18})`);
       }
+      if (focused) drawAccountFocus();
     }
 
     function arrowhead(tip, control, color, size) {
@@ -209,43 +223,28 @@
       context.fill();
     }
 
-    function drawAccountFocus(width, height, centerX, centerY) {
-      const { key, peers, links, accounts } = focused;
-      const horizontal = Math.max(45, width / 2 - 60) * camera.scale;
-      const vertical = Math.max(45, height / 2 - 58) * camera.scale;
-      coordinates = new Map([[key, { x: centerX, y: centerY }]]);
-      // Place small neighborhoods on one ring and use concentric rings for hubs.
-      const rings = Math.max(1, Math.ceil(Math.sqrt(peers.length / 18)));
-      let offset = 0;
-      for (let ring = 1; ring <= rings; ring++) {
-        const count = Math.min(peers.length - offset, Math.ceil(peers.length * ring * 2 / (rings * (rings + 1))));
-        const radius = ring / rings * .88;
-        for (let i = 0; i < count; i++) {
-          const angle = -Math.PI / 2 + (i + (ring - 1) * .5) * Math.PI * 2 / count;
-          coordinates.set(peers[offset + i].key, {
-            x: centerX + Math.cos(angle) * horizontal * radius,
-            y: centerY + Math.sin(angle) * vertical * radius,
-          });
-        }
-        offset += count;
-      }
+    function drawAccountFocus() {
+      const { key, positions, links, accounts } = focused;
+      const dense = positions.size > 41;
       for (const { from, to } of links) {
         const start = coordinates.get(from);
         const end = coordinates.get(to);
-        if (!start || !end || start === end) continue;
         const outgoing = from === key;
-        const vector = Math.atan2(end.y - start.y, end.x - start.x);
-        const inset = outgoing ? 9 : 13;
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        const vector = Math.atan2(dy, dx);
+        const inset = Math.min(Math.hypot(dx, dy) * .4, outgoing ? 9 : 13);
         const tip = { x: end.x - Math.cos(vector) * inset, y: end.y - Math.sin(vector) * inset };
         const color = outgoing ? '#2865ba' : '#087b76';
-        const control = arc(start, tip, peers.length > 40 ? .075 : .13, color, peers.length > 40 ? 1.3 : 1.95);
-        if (control) arrowhead(tip, control, color, peers.length > 40 ? 5 : 8);
+        const control = arc(start, tip, dense ? .075 : .13, color, dense ? 1.3 : 1.95);
+        if (control) arrowhead(tip, control, color, dense ? 5 : 8);
       }
-      for (const [nodeKey, point] of coordinates) {
+      for (const nodeKey of positions.keys()) {
+        const point = coordinates.get(nodeKey);
         const center = nodeKey === key;
         circle(point, center ? 12 : 7, center ? '#d6e9ff' : '#f0f6fc');
         circle(point, center ? 6 : 4, center ? '#195cba' : '#537ba8');
-        if (center || peers.length <= 22 || nodeKey === hovered) {
+        if (center || positions.size <= 23 || nodeKey === hovered) {
           const text = shortLabel(accounts.get(nodeKey));
           context.font = '600 12px "Segoe UI", sans-serif';
           context.textAlign = 'center';
@@ -256,6 +255,16 @@
           context.fillText(text, point.x, point.y + (center ? 27 : 22));
         }
       }
+    }
+
+    function accountPosition(key) {
+      const node = byKey.get(key);
+      if (node?.x !== undefined) return node;
+      // Add accounts omitted from a large overview without moving any existing nodes.
+      const seed = accountSeed(key) >>> 0;
+      const angle = (seed & 0xfffff) / 0x100000 * Math.PI * 2;
+      const radius = .34 + .58 * (seed >>> 20) / 0xfff;
+      return { x: origin.x + Math.cos(angle) * radius, y: origin.y + Math.sin(angle) * radius };
     }
 
     function drawCycle(width, height, centerX, centerY) {
@@ -310,25 +319,42 @@
       context.clearRect(0, 0, width, height);
       const centerX = width / 2 + camera.x;
       const centerY = height / 2 + camera.y;
-      const fit = Math.max(18, Math.min((width - 65) / Math.max(1.8, extent.right - extent.left),
-        (height - 87) / Math.max(1.8, extent.bottom - extent.top)));
-      if (focused) {
-        drawNetwork(width / 2, height / 2, fit);
-        drawAccountFocus(width, height, centerX, centerY);
-      } else {
-        drawNetwork(centerX, centerY, fit * camera.scale);
-        if (cycleIndex >= 0) drawCycle(width, height, centerX, centerY);
-      }
-      const caption = focused ? `${number.format(focused.links.length)} 条直接关系` : countLabel;
-      $('.constellation-caption span').textContent = `${caption} · ${Math.round(camera.scale * 100)}%`;
+      drawNetwork(centerX, centerY, networkFit(width, height) * camera.scale);
+      if (cycleIndex >= 0) drawCycle(width, height, centerX, centerY);
+      const count = focused ? `${number.format(focused.links.length)} 条直接关系` : countLabel;
+      caption.firstElementChild.textContent = `${count} · ${Math.round(camera.scale * 100)}%`;
     }
 
     function schedule() {
       if (!disposed && context && !animation) animation = requestAnimationFrame(draw);
     }
 
+    function networkFit(width, height) {
+      return Math.max(18, Math.min((width - 65) / Math.max(1.8, extent.right - extent.left),
+        (height - 87) / Math.max(1.8, extent.bottom - extent.top)));
+    }
+
     function fit() {
-      Object.assign(camera, { x: 0, y: 0, scale: 1 });
+      if (focused) {
+        const { clientWidth: width, clientHeight: height } = stage;
+        const available = narrow() && !detail.hidden ? width - detail.offsetWidth : width;
+        const account = focused.positions.get(focused.key);
+        let left = account.x, right = account.x, top = account.y, bottom = account.y;
+        for (const point of focused.positions.values()) {
+          left = Math.min(left, point.x);
+          right = Math.max(right, point.x);
+          top = Math.min(top, point.y);
+          bottom = Math.max(bottom, point.y);
+        }
+        const base = networkFit(width, height);
+        const zoom = Math.min(base * 3, Math.max(24, available - 108) / Math.max(.01, right - left),
+          Math.max(24, height - 116) / Math.max(.01, bottom - top));
+        camera.x = (available - width) / 2 + (origin.x - (left + right) / 2) * zoom;
+        camera.y = (origin.y - (top + bottom) / 2) * zoom;
+        camera.scale = zoom / base;
+      } else {
+        Object.assign(camera, { x: 0, y: 0, scale: 1 });
+      }
       schedule();
     }
 
@@ -362,7 +388,10 @@
         const item = element('div', null, 'constellation-peer');
         const direction = edge.from === key ? '转给' : '收自';
         const peer = action(`${direction} ${shortLabel(accounts.get(other))} · ${number.format(edge.count)} 笔`,
-          () => void showAccount(other, stage), 'constellation-peer-link');
+          () => {
+            stage.focus({ preventScroll: true });
+            void showAccount(other, stage);
+          }, 'constellation-peer-link');
         item.append(peer);
         if (edge.flowId && edge.sourceSha256 && edge.sourceLoc) item.append(action('最近一笔原文', () => openSource(edge), 'btn'));
         body.append(item);
@@ -393,9 +422,10 @@
         if (account && !accounts.has(key)) accounts.set(key, account);
         const links = result.edges.filter(edge => (edge.from === key || edge.to === key) &&
           edge.from !== edge.to && accounts.has(edge.from) && accounts.has(edge.to));
-        const neighbors = new Set(links.map(edge => edge.from === key ? edge.to : edge.from));
-        const peers = [...neighbors].map(peer => accounts.get(peer));
-        focused = { key, peers, links, accounts };
+        const neighbors = new Set([key]);
+        for (const edge of links) neighbors.add(edge.from === key ? edge.to : edge.from);
+        const positions = new Map([...neighbors].map(neighbor => [neighbor, accountPosition(neighbor)]));
+        focused = { key, positions, links, accounts };
         updateLegend();
         status(links.length ? '' : '这个账户暂无可绘制的直接转账关系。');
         accountDetail(key, accounts, links, opener);
@@ -403,6 +433,7 @@
       } catch (error) {
         if (!disposed && serial === focusRequest) {
           selected = focused?.key ?? null;
+          if (!focused) overviewCamera = undefined;
           back.hidden = !focused;
           status(error.message || '读取账户往来失败，请重试。');
         }
@@ -414,15 +445,18 @@
       }
     }
 
-    function resetAccountFocus(restoreCamera = false) {
+    function resetAccountFocus(restoreCamera = false, returnFocus = false) {
       focusRequest++;
       focused = null;
       selected = null;
+      hovered = null;
+      tooltip.hidden = true;
+      stage.classList.remove('is-hovering');
       updateLegend();
       if (restoreCamera && overviewCamera) Object.assign(camera, overviewCamera);
       overviewCamera = undefined;
       if (cycleIndex < 0) back.hidden = true;
-      closeDetail();
+      closeDetail(returnFocus);
       query.disabled = false;
       updateQueryLabel();
     }
@@ -527,6 +561,7 @@
 
     listen(canvas, 'pointerdown', event => {
       if (event.button !== 0) return;
+      stage.focus({ preventScroll: true });
       drag = { id: event.pointerId, start: local(event), x: camera.x, y: camera.y, moved: false };
       canvas.setPointerCapture(event.pointerId);
     });
@@ -601,7 +636,9 @@
         const result = element('li');
         result.append(action(label(node), () => {
           matches.hidden = true;
-          void showAccount(node.key, input).then(() => detail.querySelector('button')?.focus());
+          void showAccount(node.key, input).then(() => {
+            if (!detail.hidden && focused?.key === node.key) detail.querySelector('button')?.focus();
+          });
         }, ''));
         matches.append(result);
       }
@@ -612,7 +649,13 @@
     listen(document, 'pointerdown', event => { if (!search.contains(event.target)) matches.hidden = true; });
     listen(root, 'keydown', event => {
       if (event.key !== 'Escape') return;
-      if (!matches.hidden) matches.hidden = true;
+      if (selected || focused) {
+        event.preventDefault();
+        matches.hidden = true;
+        request++;
+        resetAccountFocus(true, true);
+        status('');
+      } else if (!matches.hidden) matches.hidden = true;
       else if (!detail.hidden) closeDetail(true);
     });
     function updateQueryLabel() {
